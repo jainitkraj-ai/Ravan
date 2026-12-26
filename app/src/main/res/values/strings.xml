@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">RAVAN</string>
+    <string name="brand_subtitle">PERSONAL INTELLIGENCE</string>
+    <string name="tagline">Your AI companion, always here.</string>
+    <string name="quote_text">Think. Plan. Build. Together.</string>
+    <string name="privacy_footer">Private • Local • Encrypted</string>
+    <string name="offline_engine_notice">Private • Encrypted On-Device</string>
+    <string name="offline_voice_notice">On-Device Voice Ready</string>
+</resources>

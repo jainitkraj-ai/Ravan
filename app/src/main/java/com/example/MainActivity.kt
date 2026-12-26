@@ -1,0 +1,698 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.BiometricLockScreen
+import com.example.ui.components.FloatingAssistantPanelOverlay
+import com.example.ui.components.RavanSidebarContent
+import com.example.ui.navigation.RavanDestination
+import com.example.ui.screens.AboutScreen
+import com.example.ui.screens.AnalysisStudioScreen
+import com.example.ui.screens.ChatsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LiveViewScreen
+import com.example.ui.screens.LocalModelsScreen
+import com.example.ui.screens.MemoryScreen
+import com.example.ui.screens.ProjectsScreen
+import com.example.ui.screens.RavanLiveScreen
+import com.example.ui.screens.RealWorldScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TasksScreen
+import com.example.ui.screens.ToolsScreen
+import com.example.ui.screens.VaultSearchSheet
+import com.example.core.RavanNotifier
+import com.example.data.ChatThreadEntity
+import com.example.overlay.RavanOverlayService
+import com.example.ui.theme.RavanBgDeep
+import com.example.ui.theme.RavanTheme
+import com.example.ui.viewmodel.RavanViewModel
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: RavanViewModel by viewModels { RavanViewModel.Factory }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIncomingIntent(intent)
+        setContent {
+            RavanTheme {
+                RavanAppRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val openRoute = intent.getStringExtra(RavanNotifier.EXTRA_OPEN_ROUTE)
+            ?: intent.getStringExtra(RavanOverlayService.EXTRA_OPEN_ROUTE)
+        if (!openRoute.isNullOrBlank()) {
+            viewModel.openRouteFromNotification(openRoute)
+        }
+        val overlayQuery = intent.getStringExtra(RavanOverlayService.EXTRA_OVERLAY_QUERY)
+        if (!overlayQuery.isNullOrBlank()) {
+            viewModel.handleOverlayQuery(overlayQuery)
+            intent.removeExtra(RavanOverlayService.EXTRA_OVERLAY_QUERY)
+        }
+        if (intent.action != Intent.ACTION_SEND) return
+        val mime = intent.type
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        viewModel.handleSharedContent(text, uri, mime)
+    }
+}
+
+@Composable
+private fun RavanAppRoot(viewModel: RavanViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val status by viewModel.status.collectAsStateWithLifecycle()
+    val threads by viewModel.threads.collectAsStateWithLifecycle()
+    val activeThreadId by viewModel.activeThreadId.collectAsStateWithLifecycle()
+    val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
+    val isChatThinking by viewModel.isChatThinking.collectAsStateWithLifecycle()
+    val queuedMessages by viewModel.queuedMessages.collectAsStateWithLifecycle()
+    val chatMode by viewModel.chatMode.collectAsStateWithLifecycle()
+    val memoryNotes by viewModel.memoryNotes.collectAsStateWithLifecycle()
+    val customAnswers by viewModel.customAnswers.collectAsStateWithLifecycle()
+    val projects by viewModel.projects.collectAsStateWithLifecycle()
+    val pendingProposals by viewModel.pendingProposals.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val automationMode by viewModel.automationMode.collectAsStateWithLifecycle()
+    val automationRun by viewModel.automationRun.collectAsStateWithLifecycle()
+    val pendingSharedResult by viewModel.pendingSharedResult.collectAsStateWithLifecycle()
+    val workflows by viewModel.workflows.collectAsStateWithLifecycle()
+    val activityLogs by viewModel.activityLogs.collectAsStateWithLifecycle()
+    val showFloatingPanel by viewModel.showFloatingPanel.collectAsStateWithLifecycle()
+    val isSystemOverlayRunning by viewModel.isSystemOverlayRunning.collectAsStateWithLifecycle()
+    val projectFilesVersion by viewModel.projectFilesVersion.collectAsStateWithLifecycle()
+    val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
+    val hasPendingShare by viewModel.hasPendingShare.collectAsStateWithLifecycle()
+    val navigateRequestRoute by viewModel.navigateRequestRoute.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val pendingWakeTestPhrase by viewModel.pendingWakeTestPhrase.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchFilter by viewModel.searchFilter.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val liveScreen by viewModel.liveScreen.collectAsStateWithLifecycle()
+    val cameraCoach by viewModel.cameraCoach.collectAsStateWithLifecycle()
+    val liveVoice by viewModel.liveVoice.collectAsStateWithLifecycle()
+    val codeHelper by viewModel.codeHelper.collectAsStateWithLifecycle()
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val isImportingGguf by viewModel.isImportingGguf.collectAsStateWithLifecycle()
+    val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val isListening by viewModel.isListening.collectAsStateWithLifecycle()
+    val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
+    val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var currentDestination by rememberSaveable { mutableStateOf(RavanDestination.HOME) }
+    var memoryInitialTab by rememberSaveable { mutableStateOf("Notes") }
+    var showSearchSheet by remember { mutableStateOf(false) }
+    var pendingExportThread by remember { mutableStateOf<ChatThreadEntity?>(null) }
+
+    val exportChatLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val thread = pendingExportThread
+        pendingExportThread = null
+        if (uri != null && thread != null) {
+            viewModel.exportThreadToUri(thread.id, uri)
+        }
+    }
+
+    val downloadThread: (ChatThreadEntity) -> Unit = { thread ->
+        val safeName = thread.title
+            .replace(Regex("[^a-zA-Z0-9._ -]+"), "_")
+            .trim()
+            .take(40)
+            .ifBlank { "ravan_chat" }
+        pendingExportThread = thread
+        viewModel.suppressAutoLockOnce()
+        exportChatLauncher.launch("$safeName.txt")
+    }
+
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun launchOrGuideOverlay() {
+        if (!Settings.canDrawOverlays(context)) {
+            viewModel.suppressAutoLockOnce()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            runCatching { context.startActivity(intent) }
+            viewModel.notify("Allow 'Display over other apps' for RAVAN, then tap Float Over Apps again.")
+            return
+        }
+        viewModel.startSystemOverlay(startExpanded = true)
+    }
+
+    val overlayMicPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchOrGuideOverlay()
+        } else {
+            viewModel.notify("Microphone permission is required for hands-free \"${settings.wakePhrase}\" overlay listening.")
+        }
+    }
+
+    val toggleSystemOverlay: () -> Unit = {
+        if (isSystemOverlayRunning) {
+            viewModel.stopSystemOverlay()
+        } else {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                viewModel.suppressAutoLockOnce()
+                overlayMicPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                launchOrGuideOverlay()
+            }
+        }
+    }
+
+    // Auto-lock on background & sync any overlay resize back into DataStore
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onAppBackgrounded()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.syncOverlaySizeToPreferences()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(navigateRequestRoute) {
+        val route = navigateRequestRoute
+        if (route != null) {
+            RavanDestination.entries.find { it.route == route }?.let {
+                currentDestination = it
+            }
+            viewModel.consumeNavigationRequest()
+        }
+    }
+
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearToast()
+        }
+    }
+
+    if (isAppLocked) {
+        BiometricLockScreen(
+            hasPendingShare = hasPendingShare,
+            onUnlocked = { viewModel.unlockApp() }
+        )
+        return
+    }
+
+    BackHandler(enabled = currentDestination != RavanDestination.HOME) {
+        currentDestination = RavanDestination.HOME
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(RavanBgDeep)) {
+        val isExpanded = maxWidth >= 840.dp
+
+        val navigateTo: (RavanDestination) -> Unit = { dest ->
+            if (dest == RavanDestination.MEMORY && currentDestination != RavanDestination.CHATS) {
+                memoryInitialTab = "Notes"
+            }
+            currentDestination = dest
+            scope.launch { drawerState.close() }
+        }
+
+        val screenContent: @Composable (showMenuButton: Boolean) -> Unit = { showMenu ->
+            when (currentDestination) {
+                RavanDestination.HOME -> HomeScreen(
+                    settings = settings,
+                    status = status,
+                    tasks = tasks,
+                    pendingProposalsCount = pendingProposals.size,
+                    threadCount = threads.size,
+                    memoryCount = memoryNotes.size,
+                    projectCount = projects.size,
+                    queuedCount = queuedMessages.size,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onNavigate = navigateTo,
+                    onSendPrompt = { text, attName, attUri ->
+                        viewModel.sendChatMessage(text, attName, attUri)
+                    },
+                    onOpenFloatingPanel = { viewModel.toggleFloatingPanel(true) },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
+                )
+
+                RavanDestination.CHATS -> ChatsScreen(
+                    settings = settings,
+                    status = status,
+                    threads = threads,
+                    activeThreadId = activeThreadId,
+                    messages = activeMessages,
+                    queuedMessages = queuedMessages,
+                    chatMode = chatMode,
+                    vaultNotes = memoryNotes,
+                    repository = viewModel.repository,
+                    isThinking = isChatThinking,
+                    isSpeaking = isSpeaking,
+                    isListening = isListening,
+                    pendingWakeTestPhrase = pendingWakeTestPhrase,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onSelectThread = { viewModel.selectThread(it) },
+                    onDeleteThread = { viewModel.deleteThread(it) },
+                    onSetChatMode = { viewModel.setChatMode(it) },
+                    onSendMessage = { text, attName, attUri ->
+                        viewModel.sendChatMessage(text, attName, attUri)
+                    },
+                    onRemoveQueuedMessage = { viewModel.removeQueuedMessage(it) },
+                    onMoveQueuedToTop = { viewModel.moveQueuedToTop(it) },
+                    onClearQueue = { viewModel.clearMessageQueue() },
+                    onDictate = { onResult, onError -> viewModel.dictateOnce(onResult, onError) },
+                    onDeletePromptOnly = { viewModel.deletePromptOnly(it) },
+                    onDeleteResponseOnly = { viewModel.deleteResponseOnly(it) },
+                    onDeleteAttachmentOnly = { viewModel.deleteAttachmentOnly(it) },
+                    onDeleteBoth = { viewModel.deleteMessageBoth(it) },
+                    onSaveToNotes = { title, content, msgId ->
+                        viewModel.saveNote(title, content, "excerpt", msgId)
+                    },
+                    onSaveCustomAnswer = { q, body, count ->
+                        viewModel.saveCustomAnswer(q, body, count)
+                    },
+                    onSpeak = { viewModel.speakText(it) },
+                    onStopAll = { viewModel.stopAll() },
+                    onOpenLive = { navigateTo(RavanDestination.LIVE) },
+                    onOpenMemoryPlans = {
+                        memoryInitialTab = "Plans"
+                        currentDestination = RavanDestination.MEMORY
+                    },
+                    onSummarizeThread = { id, save -> viewModel.summarizeSelectedChat(id, save) },
+                    onBranchChat = { parentId, name -> viewModel.branchChat(parentId, name) },
+                    onRunRagLookup = { query, tid -> viewModel.runRagLookup(query, tid) },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() },
+                    onConfirmWakePhrase = { viewModel.confirmWakePhraseTest() },
+                    onCancelWakePhrase = { viewModel.cancelWakePhraseTest() }
+                )
+
+                RavanDestination.LIVE -> RavanLiveScreen(
+                    settings = settings,
+                    status = status,
+                    voiceState = liveVoice,
+                    isListening = isListening,
+                    isSpeaking = isSpeaking,
+                    rmsLevel = rmsLevel,
+                    partialTranscript = partialTranscript,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onStartListening = { viewModel.startLiveListening() },
+                    onSubmitVoiceText = { viewModel.submitLiveVoiceText(it) },
+                    onStopAll = { viewModel.stopAll() },
+                    onSpeak = { viewModel.speakText(it) },
+                    onOpenFloatingPanel = { viewModel.toggleFloatingPanel(true) }
+                )
+
+                RavanDestination.LIVE_VIEW -> LiveViewScreen(
+                    status = status,
+                    session = liveScreen,
+                    workflows = workflows,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onSelectSource = { label, uri, mime ->
+                        viewModel.suppressAutoLockOnce()
+                        viewModel.setLiveScreenSource(label, uri, mime)
+                    },
+                    onSetExtractedText = { viewModel.setLiveScreenText(it) },
+                    onSetModes = { watch, form -> viewModel.setLiveScreenModes(watch, form) },
+                    onAskScreen = { viewModel.askLiveScreen(it) },
+                    onAddStep = { viewModel.addRecordedStep(it) },
+                    onSaveWorkflow = { viewModel.saveRecordedWorkflow(it) },
+                    onDeleteWorkflow = { viewModel.deleteWorkflow(it) },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
+                )
+
+                RavanDestination.REAL_WORLD -> RealWorldScreen(
+                    status = status,
+                    session = cameraCoach,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onSetMode = { viewModel.setCameraMode(it) },
+                    onInspect = { viewModel.inspectCamera(it) }
+                )
+
+                RavanDestination.PROJECTS -> ProjectsScreen(
+                    status = status,
+                    projects = projects,
+                    threads = threads,
+                    proposals = pendingProposals,
+                    filesVersion = projectFilesVersion,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onCreateProject = { n, g, d, next -> viewModel.createProject(n, g, d, next) },
+                    onUpdateProject = { viewModel.updateProject(it) },
+                    onRebuildProject = { viewModel.rebuildProjectNotes(it) },
+                    onDeleteProject = { viewModel.deleteProject(it) },
+                    onOpenProjectChat = { proj, existingId -> viewModel.openOrCreateProjectChat(proj, existingId) },
+                    onListProjectFiles = { viewModel.listProjectFiles(it) },
+                    onReadProjectFile = { proj, rel -> viewModel.readProjectFile(proj, rel) },
+                    onSaveProjectNote = { proj, title, body -> viewModel.saveNoteToProjectFolder(proj, title, body) },
+                    onImportProjectFile = { proj, uri, name -> viewModel.importFileToProjectFolder(proj, uri, name) },
+                    onDeleteProjectFile = { proj, rel -> viewModel.deleteFileFromProjectFolder(proj, rel) },
+                    onApproveProposal = { viewModel.approveProposal(it) },
+                    onRejectProposal = { viewModel.rejectProposal(it) },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
+                )
+
+                RavanDestination.MEMORY -> MemoryScreen(
+                    status = status,
+                    settings = settings,
+                    repository = viewModel.repository,
+                    notes = memoryNotes,
+                    customAnswers = customAnswers,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onSaveNote = { t, c, cat -> viewModel.saveNote(t, c, cat) },
+                    onUpdateNote = { n, t, c -> viewModel.updateNote(n, t, c) },
+                    onDeleteNote = { viewModel.deleteNote(it) },
+                    onUpdateCustomAnswer = { ca, q, b -> viewModel.updateCustomAnswer(ca, q, b) },
+                    onDeleteCustomAnswer = { viewModel.deleteCustomAnswer(it) },
+                    onSetLearnFromVisibleChats = { viewModel.setLearnFromVisibleChats(it) },
+                    initialTab = memoryInitialTab
+                )
+
+                RavanDestination.TASKS -> TasksScreen(
+                    status = status,
+                    tasks = tasks,
+                    activityLogs = activityLogs,
+                    memoryNotes = memoryNotes,
+                    repository = viewModel.repository,
+                    automationMode = automationMode,
+                    automationRun = automationRun,
+                    pendingSharedResult = pendingSharedResult,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onSetAutomationMode = { viewModel.setAutomationMode(it) },
+                    onRunBlueprint = { title, bp, src -> viewModel.runAutomationBlueprint(title, bp, src) },
+                    onResolveStep = { idx, st, note -> viewModel.resolveAutomationStep(idx, st, note) },
+                    onApplyExternalResult = { idx, reply -> viewModel.applyExternalResultToStep(idx, reply) },
+                    onApplyFullOutput = { reply -> viewModel.applyFullFinalOutput(reply) },
+                    onRecordHandoff = { target, step -> viewModel.recordHandoffEvent(target, step) },
+                    onRecordFullHandoff = { target -> viewModel.recordFullHandoffEvent(target) },
+                    onDismissSharedResult = { viewModel.clearPendingSharedResult() },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() },
+                    onAddTask = { t, b, req -> viewModel.addTask(t, b, req) },
+                    onToggleTask = { viewModel.toggleTaskEnabled(it) },
+                    onAdvanceStage = { viewModel.advanceTaskStage(it) },
+                    onDeleteTask = { viewModel.deleteTask(it) },
+                    onClearHistory = { viewModel.clearActivityLogs() }
+                )
+
+                RavanDestination.TOOLS -> ToolsScreen(
+                    settings = settings,
+                    status = status,
+                    codeState = codeHelper,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onAnalyzeCode = { c, e -> viewModel.analyzeCode(c, e) },
+                    onSetWakePhrase = { viewModel.setWakePhrase(it) },
+                    onTestWakePhraseMic = { onResult, onError -> viewModel.dictateOnce(onResult, onError) },
+                    onSetWakeListening = { viewModel.setWakeListening(it) },
+                    onSetTheftMode = { on, p -> viewModel.setTheftMode(on, p) },
+                    onExportBackup = { viewModel.exportBackup(it) },
+                    onImportBackup = { bundle, pass -> viewModel.importBackup(bundle, pass) }
+                )
+
+                RavanDestination.ANALYSIS_STUDIO -> AnalysisStudioScreen(
+                    status = status,
+                    telemetry = telemetry,
+                    repository = viewModel.repository,
+                    notes = memoryNotes,
+                    projects = projects,
+                    tasks = tasks,
+                    customAnswers = customAnswers,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onSaveToMemory = { title, content, cat -> viewModel.saveNote(title, content, cat) },
+                    onNotify = { viewModel.notify(it) }
+                )
+
+                RavanDestination.LOCAL_MODELS -> LocalModelsScreen(
+                    status = status,
+                    settings = settings,
+                    telemetry = telemetry,
+                    isImportingGguf = isImportingGguf,
+                    nativeRuntimeAvailable = viewModel.localModelRuntime.isNativeRuntimeAvailable,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onRefreshTelemetry = { viewModel.refreshTelemetry() },
+                    onImportGgufModel = { viewModel.importGgufModel(it) },
+                    onRemoveGgufModel = { viewModel.removeGgufModel() },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
+                )
+
+                RavanDestination.SETTINGS -> SettingsScreen(
+                    status = status,
+                    settings = settings,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onUpdateProfile = { n, s -> viewModel.updateProfile(n, s) },
+                    onSetSafeMode = { viewModel.setSafeMode(it) },
+                    onSetOnlineMode = { viewModel.setOnlineMode(it) },
+                    onSetSaveOwnChats = { viewModel.setSaveOwnChats(it) },
+                    onSetLearnFromVisibleChats = { viewModel.setLearnFromVisibleChats(it) },
+                    onSetWakeListening = { viewModel.setWakeListening(it) },
+                    onSetLockScreenCalls = { viewModel.setLockScreenCalls(it) },
+                    onSetFingerprintLock = { viewModel.setFingerprintLock(it) },
+                    onSetLanguage = { viewModel.setLanguage(it) },
+                    onSetVoiceAutoSpeak = { viewModel.setVoiceAutoSpeak(it) },
+                    isSystemOverlayRunning = isSystemOverlayRunning,
+                    onToggleSystemOverlay = toggleSystemOverlay
+                )
+
+                RavanDestination.ABOUT -> AboutScreen(
+                    status = status,
+                    showMenuButton = showMenu,
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onSearchClick = { showSearchSheet = true },
+                    onClearAllData = { viewModel.clearAllData() }
+                )
+            }
+        }
+
+        Scaffold(
+            containerColor = RavanBgDeep,
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { _ ->
+            if (isExpanded) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    RavanSidebarContent(
+                        currentDestination = currentDestination,
+                        settings = settings,
+                        pendingProposalCount = pendingProposals.size,
+                        threads = threads,
+                        projects = projects,
+                        activeThreadId = activeThreadId,
+                        onNewChat = {
+                            viewModel.selectThread(null)
+                            navigateTo(RavanDestination.CHATS)
+                        },
+                        onNewChatInProject = { project ->
+                            viewModel.openOrCreateProjectChat(project, null)
+                        },
+                        onSelectThread = { id ->
+                            viewModel.selectThread(id)
+                            navigateTo(RavanDestination.CHATS)
+                        },
+                        onRenameThread = { id, newTitle ->
+                            viewModel.renameThread(id, newTitle)
+                        },
+                        onTogglePinThread = { id ->
+                            viewModel.togglePinThread(id)
+                        },
+                        onDownloadThread = downloadThread,
+                        onDeleteThread = { viewModel.deleteThread(it) },
+                        onNavigate = navigateTo,
+                        onProfileClick = { navigateTo(RavanDestination.SETTINGS) },
+                        onLockClick = { viewModel.lockApp() }
+                    )
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        screenContent(false)
+                    }
+                }
+            } else {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    scrimColor = Color.Black.copy(alpha = 0.65f),
+                    drawerContent = {
+                        ModalDrawerSheet(drawerContainerColor = Color.Transparent) {
+                            RavanSidebarContent(
+                                currentDestination = currentDestination,
+                                settings = settings,
+                                pendingProposalCount = pendingProposals.size,
+                                threads = threads,
+                                projects = projects,
+                                activeThreadId = activeThreadId,
+                                onNewChat = {
+                                    viewModel.selectThread(null)
+                                    navigateTo(RavanDestination.CHATS)
+                                },
+                                onNewChatInProject = { project ->
+                                    scope.launch { drawerState.close() }
+                                    viewModel.openOrCreateProjectChat(project, null)
+                                },
+                                onSelectThread = { id ->
+                                    viewModel.selectThread(id)
+                                    navigateTo(RavanDestination.CHATS)
+                                },
+                                onRenameThread = { id, newTitle ->
+                                    viewModel.renameThread(id, newTitle)
+                                },
+                                onTogglePinThread = { id ->
+                                    viewModel.togglePinThread(id)
+                                },
+                                onDownloadThread = downloadThread,
+                                onDeleteThread = { viewModel.deleteThread(it) },
+                                onNavigate = navigateTo,
+                                onProfileClick = { navigateTo(RavanDestination.SETTINGS) },
+                                onLockClick = {
+                                    scope.launch { drawerState.close() }
+                                    viewModel.lockApp()
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        screenContent(true)
+                    }
+                }
+            }
+        }
+
+        if (showFloatingPanel) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                FloatingAssistantPanelOverlay(
+                    status = status,
+                    wakePhrase = settings.wakePhrase,
+                    panelWidthFraction = settings.panelWidthFraction,
+                    panelHeightDp = settings.panelHeightDp,
+                    isSystemOverlayRunning = isSystemOverlayRunning,
+                    onResizePanel = { wf, hd -> viewModel.setPanelSize(wf, hd) },
+                    onToggleSystemOverlay = toggleSystemOverlay,
+                    onDismiss = { viewModel.toggleFloatingPanel(false) },
+                    onSendText = { text ->
+                        viewModel.sendChatMessage(text)
+                        currentDestination = RavanDestination.CHATS
+                    },
+                    onMicClick = {
+                        viewModel.toggleFloatingPanel(false)
+                        currentDestination = RavanDestination.LIVE
+                        viewModel.startLiveListening()
+                    },
+                    onShareScreenClick = {
+                        viewModel.toggleFloatingPanel(false)
+                        currentDestination = RavanDestination.LIVE_VIEW
+                    },
+                    onStopClick = { viewModel.stopAll() },
+                    onOpenFullAppClick = { viewModel.toggleFloatingPanel(false) }
+                )
+            }
+        }
+
+        if (showSearchSheet) {
+            VaultSearchSheet(
+                query = searchQuery,
+                activeFilter = searchFilter,
+                results = searchResults,
+                onQueryChange = { viewModel.updateSearchQuery(it) },
+                onFilterChange = { viewModel.updateSearchFilter(it) },
+                onSelectHit = { hit ->
+                    showSearchSheet = false
+                    when {
+                        hit.targetThreadId != null -> {
+                            viewModel.selectThread(hit.targetThreadId)
+                            currentDestination = RavanDestination.CHATS
+                        }
+                        hit.type == "Project" -> currentDestination = RavanDestination.PROJECTS
+                        hit.type == "Task" -> currentDestination = RavanDestination.TASKS
+                        hit.type == "Workflow" -> currentDestination = RavanDestination.LIVE_VIEW
+                        else -> currentDestination = RavanDestination.MEMORY
+                    }
+                },
+                onDismiss = { showSearchSheet = false }
+            )
+        }
+    }
+}

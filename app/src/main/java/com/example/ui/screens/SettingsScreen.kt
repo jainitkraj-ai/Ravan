@@ -1,0 +1,336 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.core.RavanLanguage
+import com.example.core.RavanStatus
+import com.example.data.RavanSettingsState
+import com.example.ui.components.RavanTopBar
+import com.example.ui.theme.RavanBgDeep
+import com.example.ui.theme.RavanBlue
+import com.example.ui.theme.RavanBorderSubtle
+import com.example.ui.theme.RavanCyan
+import com.example.ui.theme.RavanGreen
+import com.example.ui.theme.RavanSurface
+import com.example.ui.theme.RavanTextMuted
+import com.example.ui.theme.RavanTextPrimary
+import com.example.ui.theme.RavanTextSecondary
+
+@Composable
+fun SettingsScreen(
+    status: RavanStatus,
+    settings: RavanSettingsState,
+    showMenuButton: Boolean,
+    onMenuClick: () -> Unit,
+    onSearchClick: () -> Unit,
+    onUpdateProfile: (String, String) -> Unit,
+    onSetSafeMode: (Boolean) -> Unit,
+    onSetOnlineMode: (Boolean) -> Unit,
+    onSetSaveOwnChats: (Boolean) -> Unit,
+    onSetLearnFromVisibleChats: (Boolean) -> Unit,
+    onSetWakeListening: (Boolean) -> Unit,
+    onSetLockScreenCalls: (Boolean) -> Unit,
+    onSetFingerprintLock: (Boolean) -> Unit,
+    onSetLanguage: (RavanLanguage) -> Unit,
+    onSetVoiceAutoSpeak: (Boolean) -> Unit,
+    isSystemOverlayRunning: Boolean = false,
+    onToggleSystemOverlay: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var nameDraft by remember(settings.userName) { mutableStateOf(settings.userName) }
+    var subtitleDraft by remember(settings.userSubtitle) { mutableStateOf(settings.userSubtitle) }
+
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var camGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micGranted = it }
+    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camGranted = it }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RavanBgDeep)
+    ) {
+        RavanTopBar(
+            title = "Settings",
+            showMenu = showMenuButton,
+            onMenuClick = onMenuClick,
+            onSearchClick = onSearchClick,
+            status = status
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Profile Settings
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, RavanBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Profile", style = MaterialTheme.typography.titleMedium, color = RavanCyan)
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        label = { Text("Display Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = subtitleDraft,
+                        onValueChange = { subtitleDraft = it },
+                        label = { Text("Subtitle") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = { onUpdateProfile(nameDraft, subtitleDraft) },
+                        colors = ButtonDefaults.buttonColors(containerColor = RavanBlue)
+                    ) { Text("Save Profile", color = Color.White) }
+                }
+            }
+
+            // Safe Mode & Privacy Toggles (Requirement 13)
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, RavanBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Safe Mode & Privacy", style = MaterialTheme.typography.titleMedium, color = RavanCyan)
+                    SettingToggle(
+                        title = "Safe Mode",
+                        subtitle = "Keeps visible chat learning & lock screen calls off.",
+                        checked = settings.safeModeEnabled,
+                        onCheckedChange = onSetSafeMode
+                    )
+                    SettingToggle(
+                        title = "Cloud Mode (Off)",
+                        subtitle = "Disabled — all data stays on this device.",
+                        checked = false,
+                        onCheckedChange = onSetOnlineMode
+                    )
+                    SettingToggle(
+                        title = "Save Chats",
+                        subtitle = "Encrypted locally with sensitive details masked first.",
+                        checked = settings.saveOwnChats,
+                        onCheckedChange = onSetSaveOwnChats
+                    )
+                    SettingToggle(
+                        title = "Learn from Visible Chats",
+                        subtitle = "Never saves passwords or OTPs.",
+                        checked = settings.learnFromVisibleChats,
+                        onCheckedChange = onSetLearnFromVisibleChats
+                    )
+                    SettingToggle(
+                        title = "Wake Phrase Listening",
+                        subtitle = "Phrase: \"${settings.wakePhrase}\". Stops when screen turns off.",
+                        checked = settings.wakeListeningEnabled,
+                        onCheckedChange = onSetWakeListening
+                    )
+                    SettingToggle(
+                        title = "Floating Panel Over Other Apps",
+                        subtitle = "Shows the resizable panel when you say \"${settings.wakePhrase}\".",
+                        checked = isSystemOverlayRunning,
+                        onCheckedChange = { onToggleSystemOverlay() }
+                    )
+                    SettingToggle(
+                        title = "Lock Screen Calls & Questions",
+                        subtitle = "Only alarms are allowed while locked when off.",
+                        checked = settings.lockScreenCallsEnabled,
+                        onCheckedChange = onSetLockScreenCalls
+                    )
+                    SettingToggle(
+                        title = "Fingerprint Lock",
+                        subtitle = "Require fingerprint whenever RAVAN opens.",
+                        checked = settings.fingerprintLockEnabled,
+                        onCheckedChange = onSetFingerprintLock
+                    )
+                    SettingToggle(
+                        title = "Auto-Speak Replies",
+                        subtitle = "Reads short replies aloud in voice mode.",
+                        checked = settings.voiceAutoSpeak,
+                        onCheckedChange = onSetVoiceAutoSpeak
+                    )
+                }
+            }
+
+            // Language Preference
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, RavanBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Language (Text & Voice)", style = MaterialTheme.typography.titleMedium, color = RavanCyan)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RavanLanguage.entries.take(2).forEach { lang ->
+                            FilterChip(
+                                selected = settings.language == lang,
+                                onClick = { onSetLanguage(lang) },
+                                label = { Text(lang.displayName) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = RavanBlue.copy(alpha = 0.28f),
+                                    selectedLabelColor = RavanCyan
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RavanLanguage.entries.drop(2).forEach { lang ->
+                            FilterChip(
+                                selected = settings.language == lang,
+                                onClick = { onSetLanguage(lang) },
+                                label = { Text(lang.displayName) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = RavanBlue.copy(alpha = 0.28f),
+                                    selectedLabelColor = RavanCyan
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Permissions Dashboard
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, RavanBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Permissions & Control", style = MaterialTheme.typography.titleMedium, color = RavanCyan)
+                    PermissionRow("Microphone", micGranted) { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    PermissionRow("Camera", camGranted) { camPermLauncher.launch(Manifest.permission.CAMERA) }
+                    Text(
+                        "System permissions are managed in Android Settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RavanTextMuted
+                    )
+                    if (settings.chatPermissionsGranted.isNotBlank()) {
+                        Text(
+                            "Last chat consent note: ${settings.chatPermissionsGranted}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RavanCyan
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = RavanTextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = RavanTextSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = RavanBlue)
+        )
+    }
+}
+
+@Composable
+private fun PermissionRow(label: String, granted: Boolean, onRequest: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = RavanTextPrimary)
+            Text(
+                if (granted) "Granted" else "Not granted",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) RavanGreen else RavanTextMuted
+            )
+        }
+        if (!granted) {
+            OutlinedButton(onClick = onRequest) {
+                Text("Grant", color = RavanCyan)
+            }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "RAVAN",
+  "description": "Personal AI companion with encrypted local memory, live screen & camera understanding, Hindi/English voice & chat, wake phrase panel, and project workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
