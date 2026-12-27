@@ -48,12 +48,17 @@ import com.example.ui.components.FloatingAssistantPanelOverlay
 import com.example.ui.components.RavanSidebarContent
 import com.example.ui.navigation.RavanDestination
 import com.example.ui.screens.AboutScreen
-import com.example.ui.screens.AnalysisStudioScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LiveViewScreen
 import com.example.ui.screens.LocalModelsScreen
 import com.example.ui.screens.MemoryScreen
+import com.example.core.GsdDecision
+import com.example.core.GsdMilestone
+import com.example.core.GsdTaskItem
+import com.example.core.GsdVerifyItem
+import com.example.core.GsdWorkflowEngine
+import com.example.ui.screens.ProjectGsdScreen
 import com.example.ui.screens.ProjectsScreen
 import com.example.ui.screens.RavanLiveScreen
 import com.example.ui.screens.RealWorldScreen
@@ -151,6 +156,13 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
     val codeHelper by viewModel.codeHelper.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val isImportingGguf by viewModel.isImportingGguf.collectAsStateWithLifecycle()
+    val isGgufModelLoaded by viewModel.isGgufModelLoaded.collectAsStateWithLifecycle()
+    val isLoadingGgufModel by viewModel.isLoadingGgufModel.collectAsStateWithLifecycle()
+    val activeGsdState by viewModel.activeGsdState.collectAsStateWithLifecycle()
+    val activeGsdPacket by viewModel.activeGsdPacket.collectAsStateWithLifecycle()
+    val gsdAutoRunState by viewModel.gsdAutoRunState.collectAsStateWithLifecycle()
+    val isRunningGsdModel by viewModel.isRunningGsdModel.collectAsStateWithLifecycle()
+    val backgroundWork by viewModel.backgroundWork.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
@@ -160,6 +172,7 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
     var currentDestination by rememberSaveable { mutableStateOf(RavanDestination.HOME) }
     var memoryInitialTab by rememberSaveable { mutableStateOf("Notes") }
     var showSearchSheet by remember { mutableStateOf(false) }
+    var liveMicTrigger by remember { mutableStateOf(0) }
     var pendingExportThread by remember { mutableStateOf<ChatThreadEntity?>(null) }
 
     val exportChatLauncher = rememberLauncherForActivityResult(
@@ -276,10 +289,15 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
         val isExpanded = maxWidth >= 840.dp
 
         val navigateTo: (RavanDestination) -> Unit = { dest ->
-            if (dest == RavanDestination.MEMORY && currentDestination != RavanDestination.CHATS) {
-                memoryInitialTab = "Notes"
+            if (dest == RavanDestination.LIVE) {
+                currentDestination = RavanDestination.CHATS
+                liveMicTrigger++
+            } else {
+                if (dest == RavanDestination.MEMORY && currentDestination != RavanDestination.CHATS) {
+                    memoryInitialTab = "Notes"
+                }
+                currentDestination = dest
             }
-            currentDestination = dest
             scope.launch { drawerState.close() }
         }
 
@@ -294,6 +312,10 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     memoryCount = memoryNotes.size,
                     projectCount = projects.size,
                     queuedCount = queuedMessages.size,
+                    isListening = isListening,
+                    isSpeaking = isSpeaking,
+                    rmsLevel = rmsLevel,
+                    partialTranscript = partialTranscript,
                     showMenuButton = showMenu,
                     onMenuClick = { scope.launch { drawerState.open() } },
                     onSearchClick = { showSearchSheet = true },
@@ -301,6 +323,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSendPrompt = { text, attName, attUri ->
                         viewModel.sendChatMessage(text, attName, attUri)
                     },
+                    onDictate = { onResult, onError -> viewModel.dictateOnce(onResult, onError) },
+                    onStopAll = { viewModel.stopAll() },
                     onOpenFloatingPanel = { viewModel.toggleFloatingPanel(true) },
                     onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
                 )
@@ -318,6 +342,10 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     isThinking = isChatThinking,
                     isSpeaking = isSpeaking,
                     isListening = isListening,
+                    rmsLevel = rmsLevel,
+                    partialTranscript = partialTranscript,
+                    liveMicTrigger = liveMicTrigger,
+                    onConsumeLiveMicTrigger = { liveMicTrigger = 0 },
                     pendingWakeTestPhrase = pendingWakeTestPhrase,
                     showMenuButton = showMenu,
                     onMenuClick = { scope.launch { drawerState.open() } },
@@ -345,6 +373,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSpeak = { viewModel.speakText(it) },
                     onStopAll = { viewModel.stopAll() },
                     onOpenLive = { navigateTo(RavanDestination.LIVE) },
+                    onOpenCamera = { navigateTo(RavanDestination.REAL_WORLD) },
+                    onOpenTools = { navigateTo(RavanDestination.TOOLS) },
                     onOpenMemoryPlans = {
                         memoryInitialTab = "Plans"
                         currentDestination = RavanDestination.MEMORY
@@ -405,29 +435,139 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onInspect = { viewModel.inspectCamera(it) }
                 )
 
-                RavanDestination.PROJECTS -> ProjectsScreen(
-                    status = status,
-                    projects = projects,
-                    threads = threads,
-                    proposals = pendingProposals,
-                    filesVersion = projectFilesVersion,
-                    showMenuButton = showMenu,
-                    onMenuClick = { scope.launch { drawerState.open() } },
-                    onSearchClick = { showSearchSheet = true },
-                    onCreateProject = { n, g, d, next -> viewModel.createProject(n, g, d, next) },
-                    onUpdateProject = { viewModel.updateProject(it) },
-                    onRebuildProject = { viewModel.rebuildProjectNotes(it) },
-                    onDeleteProject = { viewModel.deleteProject(it) },
-                    onOpenProjectChat = { proj, existingId -> viewModel.openOrCreateProjectChat(proj, existingId) },
-                    onListProjectFiles = { viewModel.listProjectFiles(it) },
-                    onReadProjectFile = { proj, rel -> viewModel.readProjectFile(proj, rel) },
-                    onSaveProjectNote = { proj, title, body -> viewModel.saveNoteToProjectFolder(proj, title, body) },
-                    onImportProjectFile = { proj, uri, name -> viewModel.importFileToProjectFolder(proj, uri, name) },
-                    onDeleteProjectFile = { proj, rel -> viewModel.deleteFileFromProjectFolder(proj, rel) },
-                    onApproveProposal = { viewModel.approveProposal(it) },
-                    onRejectProposal = { viewModel.rejectProposal(it) },
-                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
-                )
+                RavanDestination.PROJECTS -> {
+                    val gsdState = activeGsdState
+                    val gsdPacket = activeGsdPacket
+                    if (gsdState != null && gsdPacket != null) {
+                        ProjectGsdScreen(
+                            state = gsdState,
+                            packet = gsdPacket,
+                            autoRunState = gsdAutoRunState,
+                            nativeModelReady = viewModel.localModelRuntime.isNativeRuntimeAvailable && isGgufModelLoaded,
+                            isRunningLocalModel = isRunningGsdModel,
+                            onBack = { viewModel.closeProjectGsd() },
+                            onSelectPhase = { phase -> viewModel.updateGsdState { it.copy(activePhase = phase) } },
+                            onChangeTokenBudget = { cap -> viewModel.updateGsdState { it.copy(tokenBudget = cap) } },
+                            onSetAutoMode = { viewModel.setGsdAutoMode(it) },
+                            onSetAutoShip = { viewModel.setGsdAutoShip(it) },
+                            onRunAutoGsd = { viewModel.runAutoGsd() },
+                            onStopAutoGsd = { viewModel.stopAutoGsd() },
+                            onUpdateDiscussFields = { obj, cons, qs ->
+                                viewModel.updateGsdState(autoAdvance = true) { it.copy(objective = obj.trim(), constraints = cons.trim(), openQuestions = qs.trim()) }
+                                viewModel.notify("GSD scope saved.")
+                            },
+                            onAddDecision = { title, rationale ->
+                                viewModel.updateGsdState { it.copy(decisions = it.decisions + GsdDecision(title = title, rationale = rationale)) }
+                                viewModel.notify("Decision recorded in DECISIONS.md.")
+                            },
+                            onDeleteDecision = { id ->
+                                viewModel.updateGsdState { st -> st.copy(decisions = st.decisions.filterNot { it.id == id }) }
+                            },
+                            onGenerateStarterPlan = {
+                                viewModel.updateGsdState { GsdWorkflowEngine.generateStarterPlan(it) }
+                                viewModel.notify("Generated offline starter plan.")
+                            },
+                            onAddMilestone = { title, summary ->
+                                val ms = GsdMilestone(title = title, summary = summary)
+                                viewModel.updateGsdState { it.copy(milestones = it.milestones + ms, activeMilestoneId = ms.id) }
+                                viewModel.notify("Added milestone '$title'.")
+                            },
+                            onSelectMilestone = { id -> viewModel.updateGsdState { it.copy(activeMilestoneId = id) } },
+                            onAddTask = { msId, title ->
+                                viewModel.updateGsdState { st ->
+                                    st.copy(milestones = st.milestones.map { ms ->
+                                        if (ms.id == msId) ms.copy(tasks = ms.tasks + GsdTaskItem(title = title)) else ms
+                                    })
+                                }
+                            },
+                            onToggleTask = { msId, taskId ->
+                                viewModel.updateGsdState(autoAdvance = true) { st ->
+                                    st.copy(milestones = st.milestones.map { ms ->
+                                        if (ms.id == msId) ms.copy(tasks = ms.tasks.map { t ->
+                                            if (t.id == taskId) t.copy(isDone = !t.isDone) else t
+                                        }) else ms
+                                    })
+                                }
+                            },
+                            onDeleteTask = { msId, taskId ->
+                                viewModel.updateGsdState { st ->
+                                    st.copy(milestones = st.milestones.map { ms ->
+                                        if (ms.id == msId) ms.copy(tasks = ms.tasks.filterNot { it.id == taskId }) else ms
+                                    })
+                                }
+                            },
+                            onUpdateBlocker = { msId, taskId, blocker ->
+                                viewModel.updateGsdState { st ->
+                                    st.copy(milestones = st.milestones.map { ms ->
+                                        if (ms.id == msId) ms.copy(tasks = ms.tasks.map { t ->
+                                            if (t.id == taskId) t.copy(blocker = blocker) else t
+                                        }) else ms
+                                    })
+                                }
+                            },
+                            onGenerateVerifyChecks = {
+                                viewModel.updateGsdState { GsdWorkflowEngine.generateVerifyChecklistFromMilestone(it) }
+                                viewModel.notify("Updated verification checklist from active plan.")
+                            },
+                            onAddVerifyItem = { criterion ->
+                                viewModel.updateGsdState { it.copy(verifyItems = it.verifyItems + GsdVerifyItem(criterion = criterion)) }
+                            },
+                            onUpdateVerifyStatus = { id, statusVal, ev ->
+                                viewModel.updateGsdState(autoAdvance = true) { st ->
+                                    st.copy(verifyItems = st.verifyItems.map { v ->
+                                        if (v.id == id) v.copy(status = statusVal, evidence = ev) else v
+                                    })
+                                }
+                            },
+                            onDeleteVerifyItem = { id ->
+                                viewModel.updateGsdState { st -> st.copy(verifyItems = st.verifyItems.filterNot { it.id == id }) }
+                            },
+                            onShipMilestone = { viewModel.shipActiveGsdMilestone() },
+                            onRefreshRagPacket = { viewModel.refreshGsdRagPacket(silent = false) },
+                            onSendPacketToChat = { viewModel.sendGsdPacketToChat(it) },
+                            onRunPacketWithLocalModel = { viewModel.runGsdPacketWithLocalModel(it) },
+                            onNotify = { viewModel.notify(it) }
+                        )
+                    } else {
+                        ProjectsScreen(
+                            status = status,
+                            projects = projects,
+                            threads = threads,
+                            proposals = pendingProposals,
+                            filesVersion = projectFilesVersion,
+                            showMenuButton = showMenu,
+                            onMenuClick = { scope.launch { drawerState.open() } },
+                            onSearchClick = { showSearchSheet = true },
+                            onCreateProject = { n, g, d, next -> viewModel.createProject(n, g, d, next) },
+                            onUpdateProject = { viewModel.updateProject(it) },
+                            onRebuildProject = { viewModel.rebuildProjectNotes(it) },
+                            onDeleteProject = { viewModel.deleteProject(it) },
+                            onOpenProjectChat = { proj, existingId -> viewModel.openOrCreateProjectChat(proj, existingId) },
+                            onStartProjectChatWithPrompt = { proj, prompt, think ->
+                                viewModel.startProjectChatWithPrompt(proj, prompt, think)
+                            },
+                            onDictate = { onResult ->
+                                viewModel.dictateOnce(
+                                    onResult = onResult,
+                                    onError = { msg -> viewModel.notify(msg) }
+                                )
+                            },
+                            onOpenProjectGsd = { proj -> viewModel.openProjectGsd(proj) },
+                            gsdBadgeForProject = { proj -> viewModel.getGsdBadgeForProject(proj) },
+                            gsdAutoRunState = gsdAutoRunState,
+                            onRunAutoGsd = { proj -> viewModel.runAutoGsd(proj) },
+                            onStopAutoGsd = { viewModel.stopAutoGsd() },
+                            onListProjectFiles = { viewModel.listProjectFiles(it) },
+                            onReadProjectFile = { proj, rel -> viewModel.readProjectFile(proj, rel) },
+                            onSaveProjectNote = { proj, title, body -> viewModel.saveNoteToProjectFolder(proj, title, body) },
+                            onImportProjectFile = { proj, uri, name -> viewModel.importFileToProjectFolder(proj, uri, name) },
+                            onDeleteProjectFile = { proj, rel -> viewModel.deleteFileFromProjectFolder(proj, rel) },
+                            onApproveProposal = { viewModel.approveProposal(it) },
+                            onRejectProposal = { viewModel.rejectProposal(it) },
+                            onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
+                        )
+                    }
+                }
 
                 RavanDestination.MEMORY -> MemoryScreen(
                     status = status,
@@ -488,22 +628,11 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSetWakeListening = { viewModel.setWakeListening(it) },
                     onSetTheftMode = { on, p -> viewModel.setTheftMode(on, p) },
                     onExportBackup = { viewModel.exportBackup(it) },
-                    onImportBackup = { bundle, pass -> viewModel.importBackup(bundle, pass) }
-                )
-
-                RavanDestination.ANALYSIS_STUDIO -> AnalysisStudioScreen(
-                    status = status,
-                    telemetry = telemetry,
-                    repository = viewModel.repository,
-                    notes = memoryNotes,
+                    onImportBackup = { bundle, pass -> viewModel.importBackup(bundle, pass) },
                     projects = projects,
+                    notes = memoryNotes,
                     tasks = tasks,
-                    customAnswers = customAnswers,
-                    showMenuButton = showMenu,
-                    onMenuClick = { scope.launch { drawerState.open() } },
-                    onSearchClick = { showSearchSheet = true },
-                    onSaveToMemory = { title, content, cat -> viewModel.saveNote(title, content, cat) },
-                    onNotify = { viewModel.notify(it) }
+                    onSaveDiagramNote = { title, body -> viewModel.saveNote(title, body, "diagram") }
                 )
 
                 RavanDestination.LOCAL_MODELS -> LocalModelsScreen(
@@ -512,12 +641,17 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     telemetry = telemetry,
                     isImportingGguf = isImportingGguf,
                     nativeRuntimeAvailable = viewModel.localModelRuntime.isNativeRuntimeAvailable,
+                    isModelLoaded = isGgufModelLoaded,
+                    isLoadingModel = isLoadingGgufModel,
+                    runtimeName = viewModel.localModelRuntime.runtimeName,
                     showMenuButton = showMenu,
                     onMenuClick = { scope.launch { drawerState.open() } },
                     onSearchClick = { showSearchSheet = true },
                     onRefreshTelemetry = { viewModel.refreshTelemetry() },
                     onImportGgufModel = { viewModel.importGgufModel(it) },
                     onRemoveGgufModel = { viewModel.removeGgufModel() },
+                    onLoadModel = { viewModel.loadLinkedGgufModel() },
+                    onUnloadModel = { viewModel.unloadGgufModel() },
                     onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
                 )
 
@@ -538,7 +672,10 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSetLanguage = { viewModel.setLanguage(it) },
                     onSetVoiceAutoSpeak = { viewModel.setVoiceAutoSpeak(it) },
                     isSystemOverlayRunning = isSystemOverlayRunning,
-                    onToggleSystemOverlay = toggleSystemOverlay
+                    onToggleSystemOverlay = toggleSystemOverlay,
+                    isBackgroundWorkRunning = backgroundWork.isRunning,
+                    backgroundWorkDetail = backgroundWork.detail,
+                    onToggleBackgroundWork = { viewModel.toggleBackgroundWork() }
                 )
 
                 RavanDestination.ABOUT -> AboutScreen(
@@ -585,7 +722,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                         onDeleteThread = { viewModel.deleteThread(it) },
                         onNavigate = navigateTo,
                         onProfileClick = { navigateTo(RavanDestination.SETTINGS) },
-                        onLockClick = { viewModel.lockApp() }
+                        onLockClick = { viewModel.lockApp() },
+                        onSearchClick = { showSearchSheet = true }
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                         screenContent(false)
@@ -626,6 +764,10 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                                 onDeleteThread = { viewModel.deleteThread(it) },
                                 onNavigate = navigateTo,
                                 onProfileClick = { navigateTo(RavanDestination.SETTINGS) },
+                                onSearchClick = {
+                                    scope.launch { drawerState.close() }
+                                    showSearchSheet = true
+                                },
                                 onLockClick = {
                                     scope.launch { drawerState.close() }
                                     viewModel.lockApp()

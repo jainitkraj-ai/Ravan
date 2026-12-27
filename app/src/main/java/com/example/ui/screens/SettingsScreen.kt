@@ -39,12 +39,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.core.RavanLanguage
 import com.example.core.RavanStatus
 import com.example.data.RavanSettingsState
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBorderSubtle
@@ -74,6 +76,9 @@ fun SettingsScreen(
     onSetVoiceAutoSpeak: (Boolean) -> Unit,
     isSystemOverlayRunning: Boolean = false,
     onToggleSystemOverlay: () -> Unit = {},
+    isBackgroundWorkRunning: Boolean = false,
+    backgroundWorkDetail: String = "",
+    onToggleBackgroundWork: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -107,12 +112,14 @@ fun SettingsScreen(
             status = status
         )
 
+        val settingsScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(settingsScroll)
+                .verticalScroll(settingsScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -283,6 +290,45 @@ fun SettingsScreen(
                     }
                 }
             }
+            // Background Work & Screen-Off Companion Card
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, if (isBackgroundWorkRunning) RavanGreen.copy(alpha = 0.5f) else RavanBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Background Work", style = MaterialTheme.typography.titleMedium, color = RavanCyan)
+                        Text(
+                            if (isBackgroundWorkRunning) "ACTIVE" else "IDLE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isBackgroundWorkRunning) RavanGreen else RavanTextMuted
+                        )
+                    }
+                    Text(
+                        if (isBackgroundWorkRunning && backgroundWorkDetail.isNotBlank()) backgroundWorkDetail
+                        else "Keeps RAVAN active with the screen off/locked and while switching to Claude, ChatGPT, or Gemini, then notifies you when done. (Android cannot run apps while the phone is completely powered off.)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RavanTextSecondary
+                    )
+                    OutlinedButton(
+                        onClick = onToggleBackgroundWork,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("toggle_background_work_button")
+                    ) {
+                        Text(
+                            if (isBackgroundWorkRunning) "Stop Background Service" else "Keep Running in Background",
+                            color = if (isBackgroundWorkRunning) RavanCyan else RavanTextPrimary
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(24.dp))
         }
     }

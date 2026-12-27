@@ -8,11 +8,18 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -38,20 +46,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AltRoute
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
@@ -62,9 +75,12 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAlt
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Summarize
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,6 +91,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,8 +113,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -106,8 +127,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -122,9 +145,15 @@ import com.example.data.MemoryNoteEntity
 import com.example.data.RavanRepository
 import com.example.data.RavanSettingsState
 import com.example.core.RagQueryResult
+import com.example.ui.components.ComposerClipboard
+import com.example.ui.components.ComposerShortcutBar
 import com.example.ui.components.FirebaseRequiredNoticeBanner
+import com.example.ui.components.LiveMicBanner
 import com.example.ui.components.RagLookupDialog
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.handleComposerKeyEvent
+import com.example.ui.components.ravanLazyVerticalScrollbar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanBgDeep
@@ -157,6 +186,10 @@ fun ChatsScreen(
     isThinking: Boolean,
     isSpeaking: Boolean,
     isListening: Boolean,
+    rmsLevel: Float = 0f,
+    partialTranscript: String = "",
+    liveMicTrigger: Int = 0,
+    onConsumeLiveMicTrigger: () -> Unit = {},
     pendingWakeTestPhrase: String?,
     showMenuButton: Boolean,
     onMenuClick: () -> Unit,
@@ -178,6 +211,8 @@ fun ChatsScreen(
     onSpeak: (String) -> Unit,
     onStopAll: () -> Unit,
     onOpenLive: () -> Unit,
+    onOpenCamera: () -> Unit = {},
+    onOpenTools: () -> Unit = {},
     onOpenMemoryPlans: () -> Unit = {},
     onSummarizeThread: (threadId: Long, saveToNotes: Boolean) -> Unit = { _, _ -> },
     onBranchChat: (parentThreadId: Long, branchName: String) -> Unit = { _, _ -> },
@@ -190,7 +225,7 @@ fun ChatsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var input by remember { mutableStateOf("") }
+    var inputValue by remember { mutableStateOf(TextFieldValue("")) }
     var attachedLabel by remember { mutableStateOf<String?>(null) }
     var attachedUri by remember { mutableStateOf<String?>(null) }
     var compareMode by remember { mutableStateOf(false) }
@@ -220,13 +255,73 @@ fun ChatsScreen(
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: fallback
     }
 
+    var micErrorText by remember { mutableStateOf<String?>(null) }
+    var liveAutoSend by remember { mutableStateOf(false) }
+    var shortcutFeedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(shortcutFeedback) {
+        if (shortcutFeedback != null) {
+            kotlinx.coroutines.delay(1800L)
+            shortcutFeedback = null
+        }
+    }
+
+    fun startInlineMic(autoSend: Boolean) {
+        micErrorText = null
+        liveAutoSend = autoSend
+        onDictate(
+            { spoken ->
+                micErrorText = null
+                val clean = spoken.trim()
+                if (clean.isNotEmpty()) {
+                    if (autoSend) {
+                        liveAutoSend = false
+                        onSendMessage(clean, attachedLabel, attachedUri)
+                        attachedLabel = null
+                        attachedUri = null
+                    } else {
+                        val cur = inputValue.text
+                        val next = if (cur.isBlank()) clean else "$cur $clean"
+                        inputValue = TextFieldValue(next, TextRange(next.length))
+                    }
+                }
+            },
+            { err ->
+                liveAutoSend = false
+                micErrorText = err
+            }
+        )
+    }
+
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            onDictate({ spoken ->
-                input = if (input.isBlank()) spoken else "$input $spoken"
-            }, {})
+            startInlineMic(autoSend = liveAutoSend)
+        } else {
+            liveAutoSend = false
+            micErrorText = "Microphone permission is needed for live voice."
+        }
+    }
+
+    fun triggerMic(autoSend: Boolean) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startInlineMic(autoSend = autoSend)
+        } else {
+            liveAutoSend = autoSend
+            onBeforeSystemPicker()
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(liveMicTrigger) {
+        if (liveMicTrigger > 0) {
+            onConsumeLiveMicTrigger()
+            triggerMic(autoSend = true)
         }
     }
 
@@ -249,9 +344,9 @@ fun ChatsScreen(
     }
 
     fun sendCurrent() {
-        if (input.isNotBlank() || attachedLabel != null) {
-            onSendMessage(input, attachedLabel, attachedUri)
-            input = ""
+        if (inputValue.text.isNotBlank() || attachedLabel != null) {
+            onSendMessage(inputValue.text, attachedLabel, attachedUri)
+            inputValue = TextFieldValue("")
             attachedLabel = null
             attachedUri = null
         }
@@ -260,6 +355,47 @@ fun ChatsScreen(
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm?.setPrimaryClip(ClipData.newPlainText("RAVAN", text))
+    }
+
+    fun insertAtCursor(snippet: String) {
+        val text = inputValue.text
+        val start = inputValue.selection.start.coerceIn(0, text.length)
+        val end = inputValue.selection.end.coerceIn(start, text.length)
+        val updated = text.replaceRange(start, end, snippet)
+        val newCursor = (start + snippet.length).coerceIn(0, updated.length)
+        inputValue = TextFieldValue(updated, TextRange(newCursor))
+    }
+
+    fun pasteFromClipboard() {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        if (pasted.isNotEmpty()) {
+            insertAtCursor(pasted)
+        }
+    }
+
+    fun copySelectedOrDraft() {
+        val text = inputValue.text
+        if (text.isEmpty()) return
+        val start = inputValue.selection.min.coerceIn(0, text.length)
+        val end = inputValue.selection.max.coerceIn(start, text.length)
+        val slice = if (end > start) text.substring(start, end) else text
+        copyToClipboard(slice)
+    }
+
+    fun cutSelectedOrDraft() {
+        val text = inputValue.text
+        if (text.isEmpty()) return
+        val start = inputValue.selection.min.coerceIn(0, text.length)
+        val end = inputValue.selection.max.coerceIn(start, text.length)
+        if (end > start) {
+            copyToClipboard(text.substring(start, end))
+            val updated = text.removeRange(start, end)
+            inputValue = TextFieldValue(updated, TextRange(start))
+        } else {
+            copyToClipboard(text)
+            inputValue = TextFieldValue("")
+        }
     }
 
     val activeThreadTitle = remember(threads, activeThreadId) {
@@ -680,7 +816,7 @@ fun ChatsScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        input = q.text
+                                        inputValue = TextFieldValue(q.text, TextRange(q.text.length))
                                         onRemoveQueuedMessage(q.id)
                                     }
                                 ) {
@@ -865,158 +1001,361 @@ fun ChatsScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box {
-                    IconButton(
-                        onClick = { showAttachMenu = true },
-                        modifier = Modifier.testTag("chat_attach_button")
-                    ) {
-                        Icon(Icons.Rounded.AttachFile, contentDescription = "Add files, photos, or notes", tint = RavanTextPrimary)
+            // Sleek floating pill composer bar + live mic banner + full-width + menu sheet
+            val isPlanMode = chatMode == ChatMode.PLAN
+            val menuScrollState = rememberScrollState()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LiveMicBanner(
+                    isListening = isListening,
+                    isSpeaking = isSpeaking,
+                    rmsLevel = rmsLevel,
+                    partialTranscript = partialTranscript,
+                    autoSendActive = liveAutoSend,
+                    errorText = micErrorText,
+                    onStop = {
+                        micErrorText = null
+                        liveAutoSend = false
+                        onStopAll()
                     }
-                    DropdownMenu(
-                        expanded = showAttachMenu,
-                        onDismissRequest = { showAttachMenu = false },
-                        modifier = Modifier.background(RavanSurfaceElevated)
+                )
+                AnimatedVisibility(
+                    visible = showAttachMenu,
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
+                ) {
+                    Surface(
+                        color = RavanSurfaceElevated,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, RavanBorderGlow.copy(alpha = 0.42f)),
+                        shadowElevation = 14.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("composer_action_sheet")
                     ) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, tint = RavanCyan) },
-                            text = { Text("Photo / Screenshot", color = RavanTextPrimary) },
-                            onClick = {
-                                showAttachMenu = false
-                                onBeforeSystemPicker()
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 340.dp)
+                                .ravanVerticalScrollbar(menuScrollState)
+                                .verticalScroll(menuScrollState)
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.CameraAlt,
+                                iconTint = RavanCyan,
+                                title = "Camera",
+                                subtitle = "Capture & inspect live",
+                                onClick = {
+                                    showAttachMenu = false
+                                    onOpenCamera()
+                                }
+                            )
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.Image,
+                                iconTint = RavanCyan,
+                                title = "Add photos & screenshots",
+                                subtitle = "Pick from gallery",
+                                onClick = {
+                                    showAttachMenu = false
+                                    onBeforeSystemPicker()
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            )
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.Description,
+                                iconTint = RavanBlueSoft,
+                                title = "Files, PDF & code",
+                                subtitle = "Attach local document",
+                                onClick = {
+                                    showAttachMenu = false
+                                    onBeforeSystemPicker()
+                                    filePicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
+                                }
+                            )
+                            if (vaultNotes.isNotEmpty() && repository != null) {
+                                RichComposerMenuItem(
+                                    icon = Icons.Rounded.NoteAlt,
+                                    iconTint = RavanAmber,
+                                    title = "Add from vault",
+                                    subtitle = "Insert saved note or plan",
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showNotePickerDialog = true
+                                    }
                                 )
                             }
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, tint = RavanBlueSoft) },
-                            text = { Text("File / PDF / Code", color = RavanTextPrimary) },
-                            onClick = {
-                                showAttachMenu = false
-                                onBeforeSystemPicker()
-                                filePicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*"))
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.Analytics,
+                                iconTint = RavanCyan,
+                                title = "Analyze anything",
+                                subtitle = "Text, JSON, CSV, logs, vault",
+                                onClick = {
+                                    showAttachMenu = false
+                                    val prefix = if (inputValue.text.isBlank()) "Analyze " else "Analyze:\n${inputValue.text}"
+                                    inputValue = TextFieldValue(prefix, TextRange(prefix.length))
+                                }
+                            )
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.Psychology,
+                                iconTint = if (isPlanMode) RavanCyan else RavanBlueSoft,
+                                title = "Deep plan",
+                                subtitle = if (isPlanMode) "Active • tap to exit" else "Think & GSD planning",
+                                highlighted = isPlanMode,
+                                onClick = {
+                                    showAttachMenu = false
+                                    onSetChatMode(if (isPlanMode) ChatMode.DEFAULT else ChatMode.PLAN)
+                                }
+                            )
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.Search,
+                                iconTint = RavanCyan,
+                                title = "RAG lookup",
+                                subtitle = "Exact lines & symbols",
+                                onClick = {
+                                    showAttachMenu = false
+                                    showRagDialog = true
+                                }
+                            )
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.ViewInAr,
+                                iconTint = RavanBlueSoft,
+                                title = "3D diagram studio",
+                                subtitle = "Vault graph & custom flow",
+                                onClick = {
+                                    showAttachMenu = false
+                                    onOpenTools()
+                                }
+                            )
+                            if (threads.isNotEmpty()) {
+                                RichComposerMenuItem(
+                                    icon = Icons.Rounded.Summarize,
+                                    iconTint = RavanCyan,
+                                    title = "Summarize a chat",
+                                    subtitle = "Recap & action items",
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showSummarizeChatDialog = true
+                                    }
+                                )
+                                RichComposerMenuItem(
+                                    icon = Icons.Rounded.AltRoute,
+                                    iconTint = RavanCyan,
+                                    title = "Branch a chat",
+                                    subtitle = "Fork safely with summary",
+                                    onClick = {
+                                        showAttachMenu = false
+                                        branchTargetThreadId = activeThreadId ?: threads.firstOrNull()?.id
+                                        showBranchDialog = true
+                                    }
+                                )
                             }
-                        )
-                        if (vaultNotes.isNotEmpty() && repository != null) {
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Rounded.NoteAlt, contentDescription = null, tint = RavanAmber) },
-                                text = { Text("Note / Plan from Vault", color = RavanTextPrimary) },
+                            HorizontalDivider(
+                                color = RavanBorderSubtle.copy(alpha = 0.55f),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.ContentPaste,
+                                iconTint = RavanTextSecondary,
+                                title = "Paste clipboard",
+                                subtitle = "Ctrl + V",
                                 onClick = {
                                     showAttachMenu = false
-                                    showNotePickerDialog = true
+                                    pasteFromClipboard()
                                 }
                             )
-                        }
-                        if (threads.isNotEmpty()) {
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Rounded.AltRoute, contentDescription = null, tint = RavanCyan) },
-                                text = { Text("Branch a Chat", color = RavanCyan, fontWeight = FontWeight.SemiBold) },
+                            RichComposerMenuItem(
+                                icon = Icons.Rounded.ContentCopy,
+                                iconTint = RavanTextSecondary,
+                                title = "Copy draft",
+                                subtitle = "Ctrl + C",
                                 onClick = {
                                     showAttachMenu = false
-                                    branchTargetThreadId = activeThreadId ?: threads.firstOrNull()?.id
-                                    showBranchDialog = true
+                                    copySelectedOrDraft()
                                 }
                             )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Rounded.Summarize, contentDescription = null, tint = RavanCyan) },
-                                text = { Text("Summarize a Chat", color = RavanCyan, fontWeight = FontWeight.SemiBold) },
+                            RichComposerMenuItem(
+                                icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                                iconTint = RavanTextSecondary,
+                                title = "New line",
+                                subtitle = "Shift + Enter",
                                 onClick = {
                                     showAttachMenu = false
-                                    showSummarizeChatDialog = true
+                                    insertAtCursor("\n")
                                 }
                             )
                         }
                     }
                 }
 
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = {
-                        Text(
-                            when {
-                                isThinking -> "Queue a follow-up message…"
-                                chatMode == ChatMode.PLAN -> "Describe your plan (Enter sends)…"
-                                else -> "Ask RAVAN (Enter sends)…"
-                            },
-                            color = RavanTextMuted
-                        )
-                    },
-                    shape = RoundedCornerShape(22.dp),
-                    maxLines = 4,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { sendCurrent() }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = if (chatMode == ChatMode.PLAN) RavanCyan else RavanBlue,
-                        unfocusedBorderColor = if (chatMode == ChatMode.PLAN) RavanCyan.copy(alpha = 0.55f) else RavanBorderSubtle,
-                        focusedTextColor = RavanTextPrimary,
-                        unfocusedTextColor = RavanTextPrimary,
-                        focusedContainerColor = RavanSurface,
-                        unfocusedContainerColor = RavanSurface
+                Surface(
+                    color = RavanSurface,
+                    shape = RoundedCornerShape(28.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPlanMode || showAttachMenu) RavanCyan.copy(alpha = 0.65f) else RavanBorderGlow.copy(alpha = 0.45f)
                     ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                !event.isShiftPressed
-                            ) {
-                                sendCurrent()
-                                true
-                            } else false
-                        }
-                        .testTag("chat_input")
-                )
-
-                if (isSpeaking || isListening) {
-                    IconButton(
-                        onClick = onStopAll,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(RavanRed.copy(alpha = 0.2f))
-                    ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = RavanRed)
-                    }
-                } else {
-                    IconButton(
-                        onClick = {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                onDictate({ spoken ->
-                                    input = if (input.isBlank()) spoken else "$input $spoken"
-                                }, {})
-                            } else {
-                                onBeforeSystemPicker()
-                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        modifier = Modifier.testTag("chat_mic_button")
-                    ) {
-                        Icon(Icons.Rounded.Mic, contentDescription = "Dictate message", tint = RavanCyan)
-                    }
-                }
-
-                IconButton(
-                    onClick = { sendCurrent() },
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (chatMode == ChatMode.PLAN) RavanCyan else RavanBlue)
-                        .testTag("chat_send_button")
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = if (isThinking) Icons.Rounded.Schedule else Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = if (isThinking) "Queue message" else "Send",
-                        tint = if (chatMode == ChatMode.PLAN) RavanBgDeep else Color.White
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = { showAttachMenu = !showAttachMenu },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (showAttachMenu) RavanBlue.copy(alpha = 0.22f) else Color.Transparent)
+                                .testTag("chat_attach_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showAttachMenu) Icons.Rounded.Close else Icons.Rounded.Add,
+                                contentDescription = if (showAttachMenu) "Close action menu" else "Add files, analyze, or tools",
+                                tint = if (showAttachMenu) RavanCyan else RavanTextPrimary
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (inputValue.text.isEmpty()) {
+                                Text(
+                                    text = when {
+                                        isThinking -> "Queue a follow-up…"
+                                        isPlanMode -> "Describe your plan…"
+                                        else -> "Ask RAVAN"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = RavanTextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = inputValue,
+                                onValueChange = { inputValue = it },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = RavanTextPrimary),
+                                cursorBrush = SolidColor(RavanCyan),
+                                maxLines = 6,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onPreviewKeyEvent { event ->
+                                        handleComposerKeyEvent(
+                                            event = event,
+                                            context = context,
+                                            current = inputValue,
+                                            onValueChange = { inputValue = it },
+                                            onSend = { sendCurrent() },
+                                            onFeedback = { shortcutFeedback = it }
+                                        )
+                                    }
+                                    .testTag("chat_input")
+                            )
+                        }
+
+                        // Compact Think / Plan pill toggle (matches reference image)
+                        Surface(
+                            color = if (isPlanMode) RavanCyan.copy(alpha = 0.16f) else Color.Transparent,
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isPlanMode) RavanCyan.copy(alpha = 0.65f) else Color.Transparent
+                            ),
+                            onClick = {
+                                onSetChatMode(if (isPlanMode) ChatMode.DEFAULT else ChatMode.PLAN)
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("composer_think_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Psychology,
+                                    contentDescription = "Toggle Think / Plan mode",
+                                    tint = if (isPlanMode) RavanCyan else RavanTextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Think",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isPlanMode) RavanCyan else RavanTextMuted
+                                )
+                            }
+                        }
+
+                        if (isSpeaking || isListening) {
+                            IconButton(
+                                onClick = onStopAll,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(RavanRed.copy(alpha = 0.2f))
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = RavanRed)
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { triggerMic(autoSend = false) },
+                                modifier = Modifier.testTag("chat_mic_button")
+                            ) {
+                                Icon(Icons.Rounded.Mic, contentDescription = "Use microphone in chat", tint = RavanTextPrimary)
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { sendCurrent() },
+                            modifier = Modifier
+                                .padding(end = 2.dp)
+                                .clip(CircleShape)
+                                .background(if (isPlanMode) RavanCyan else RavanBlue)
+                                .testTag("chat_send_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isThinking) Icons.Rounded.Schedule else Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = if (isThinking) "Queue message" else "Send",
+                                tint = if (isPlanMode) RavanBgDeep else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
+                ComposerShortcutBar(
+                    hasText = inputValue.text.isNotEmpty(),
+                    feedback = shortcutFeedback,
+                    onPaste = {
+                        val (next, msg) = ComposerClipboard.paste(context, inputValue)
+                        inputValue = next
+                        shortcutFeedback = msg
+                    },
+                    onCopy = { shortcutFeedback = ComposerClipboard.copy(context, inputValue) },
+                    onCut = {
+                        val (next, msg) = ComposerClipboard.cut(context, inputValue)
+                        inputValue = next
+                        shortcutFeedback = msg
+                    },
+                    onSelectAll = {
+                        val (next, msg) = ComposerClipboard.selectAll(inputValue)
+                        inputValue = next
+                        shortcutFeedback = msg
+                    },
+                    onNewLine = {
+                        inputValue = ComposerClipboard.insertAtCursor(inputValue, "\n")
+                        shortcutFeedback = "New line"
+                    },
+                    tagPrefix = "chat"
+                )
             }
         }
     }
@@ -1050,9 +1389,13 @@ fun ChatsScreen(
                             color = RavanTextPrimary
                         )
                     }
+                    val sumListState = rememberLazyListState()
                     LazyColumn(
+                        state = sumListState,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.height(220.dp)
+                        modifier = Modifier
+                            .height(220.dp)
+                            .ravanLazyVerticalScrollbar(sumListState)
                     ) {
                         items(threads, key = { it.id }) { thread ->
                             val isCurrent = thread.id == activeThreadId
@@ -1148,9 +1491,13 @@ fun ChatsScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = RavanCyan
                     )
+                    val branchListState = rememberLazyListState()
                     LazyColumn(
+                        state = branchListState,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.height(160.dp)
+                        modifier = Modifier
+                            .height(160.dp)
+                            .ravanLazyVerticalScrollbar(branchListState)
                     ) {
                         items(threads, key = { it.id }) { thread ->
                             val isSelected = thread.id == selectedParentId
@@ -1213,7 +1560,14 @@ fun ChatsScreen(
             containerColor = RavanSurfaceElevated,
             title = { Text("Attach Note or Plan from Vault", color = RavanTextPrimary) },
             text = {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val noteListState = rememberLazyListState()
+                LazyColumn(
+                    state = noteListState,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .heightIn(max = 280.dp)
+                        .ravanLazyVerticalScrollbar(noteListState)
+                ) {
                     items(vaultNotes.take(25), key = { it.id }) { note ->
                         val body = remember(note.id, note.updatedAt) { repository.decryptNoteContent(note) }
                         Surface(
@@ -1222,7 +1576,9 @@ fun ChatsScreen(
                             border = BorderStroke(1.dp, RavanBorderSubtle),
                             onClick = {
                                 val snippet = "[Note: ${note.title} (${note.category})]\n${body.take(800)}"
-                                input = if (input.isBlank()) snippet else "$input\n\n$snippet"
+                                val cur = inputValue.text
+                                val next = if (cur.isBlank()) snippet else "$cur\n\n$snippet"
+                                inputValue = TextFieldValue(next, TextRange(next.length))
                                 showNotePickerDialog = false
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -1515,3 +1871,55 @@ private fun ChatTurnCard(
         }
     }
 }
+
+@Composable
+private fun RichComposerMenuItem(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (highlighted) RavanBlue.copy(alpha = 0.22f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("composer_menu_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}")
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (highlighted) RavanCyan else RavanTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = RavanTextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+

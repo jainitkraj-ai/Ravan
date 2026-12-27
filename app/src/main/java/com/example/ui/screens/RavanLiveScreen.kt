@@ -68,6 +68,7 @@ import com.example.data.RavanSettingsState
 import com.example.ui.components.FirebaseRequiredNoticeBanner
 import com.example.ui.components.RavanStatusBadge
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBlueSoft
@@ -142,12 +143,14 @@ fun RavanLiveScreen(
             status = status
         )
 
+        val liveScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(liveScroll)
+                .verticalScroll(liveScroll)
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)

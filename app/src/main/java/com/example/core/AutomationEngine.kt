@@ -25,6 +25,7 @@ enum class StepStatus(val label: String) {
 enum class TargetExternalApp(val label: String, val packageName: String?) {
     GEMINI("Gemini", "com.google.android.apps.bard"),
     CHATGPT("ChatGPT", "com.openai.chatgpt"),
+    CLAUDE("Claude", "com.anthropic.claude"),
     ANY_APP("Any App", null)
 }
 

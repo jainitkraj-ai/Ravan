@@ -46,7 +46,6 @@ enum class RavanDestination(
     MEMORY("memory", "Memory", Icons.Rounded.Psychology, Icons.Outlined.Psychology),
     TASKS("tasks", "My Tasks", Icons.Rounded.CheckBox, Icons.Outlined.CheckBox),
     TOOLS("tools", "Tools", Icons.Rounded.Build, Icons.Outlined.Build, showDividerBefore = true),
-    ANALYSIS_STUDIO("analysis_studio", "Analysis Lab", Icons.Rounded.Hub, Icons.Outlined.Hub),
     LOCAL_MODELS("local_models", "Local Models", Icons.Rounded.ViewInAr, Icons.Outlined.ViewInAr),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, showDividerBefore = true),
     ABOUT("about", "About", Icons.Rounded.Info, Icons.Outlined.Info),

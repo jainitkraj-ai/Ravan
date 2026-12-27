@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.core.RavanStatus
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBorderSubtle
 import com.example.ui.theme.RavanCyan
@@ -64,11 +65,13 @@ fun AboutScreen(
             status = status
         )
 
+        val aboutScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(aboutScroll)
+                .verticalScroll(aboutScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -82,7 +85,7 @@ fun AboutScreen(
             )
             InfoSection(
                 title = "Capabilities",
-                body = "• Encrypted chats in English, हिंदी, and Hinglish with pinning, folders, search, branches, summaries, and export.\n• Hands-free voice assistant, wake phrase, and resizable floating panel.\n• Project folders with scoped chats, notes, and file storage.\n• Analysis Lab, Live View, Real World camera guide, and code helper.\n• Fingerprint lock and passphrase-protected encrypted backup."
+                body = "• Encrypted chats in English, हिंदी, and Hinglish with pinning, folders, search, branches, summaries, and export.\n• Built-in chat analysis: ask RAVAN to analyze text, CSV/data, JSON, logs, diffs, chats, or your vault graph.\n• Hands-free voice assistant, wake phrase, and resizable floating panel.\n• Project folders with scoped chats, notes, and file storage.\n• 3D Diagram Studio, Live View, Real World camera guide, and code helper.\n• Fingerprint lock and passphrase-protected encrypted backup."
             )
             InfoSection(
                 title = "Version",

@@ -37,6 +37,9 @@ class RavanRepository(
     private val dao: RavanDao,
     val preferences: RavanPreferences
 ) {
+    /** Invoked whenever vault encryption fails so UI surfaces a clear "not saved" message. */
+    var onEncryptionFailure: ((String) -> Unit)? = null
+
     val threads: Flow<List<ChatThreadEntity>> = dao.observeThreads()
     val memoryNotes: Flow<List<MemoryNoteEntity>> = dao.observeMemoryNotes()
     val customAnswers: Flow<List<CustomAnswerEntity>> = dao.observeCustomAnswers()
@@ -109,10 +112,21 @@ class RavanRepository(
         val responseMasked = SensitiveDataMasker.mask(responseRaw)
         val totalMasked = promptMasked.maskedCount + responseMasked.maskedCount
 
+        val encryptedPrompt: String
+        val encryptedResponse: String
+        try {
+            encryptedPrompt = EncryptedVaultHelper.encrypt(promptMasked.sanitizedText)
+            encryptedResponse = EncryptedVaultHelper.encrypt(responseMasked.sanitizedText)
+        } catch (_: IllegalStateException) {
+            logActivity("security", "Chat turn not saved: vault encryption failed.")
+            onEncryptionFailure?.invoke("Chat turn not saved: encryption failed.")
+            return -1L
+        }
+
         val entity = ChatMessageEntity(
             threadId = threadId,
-            promptText = EncryptedVaultHelper.encrypt(promptMasked.sanitizedText),
-            responseText = EncryptedVaultHelper.encrypt(responseMasked.sanitizedText),
+            promptText = encryptedPrompt,
+            responseText = encryptedResponse,
             attachmentName = attachmentName,
             attachmentUri = attachmentUri,
             sourceRef = sourceRef,
@@ -202,10 +216,17 @@ class RavanRepository(
     ): Long {
         val cleanTitle = SensitiveDataMasker.mask(title).sanitizedText.take(80).ifBlank { "Saved Note" }
         val cleanBody = SensitiveDataMasker.mask(content).sanitizedText
+        val encryptedBody = try {
+            EncryptedVaultHelper.encrypt(cleanBody)
+        } catch (_: IllegalStateException) {
+            logActivity("security", "Note '$cleanTitle' not saved: vault encryption failed.")
+            onEncryptionFailure?.invoke("Note not saved: encryption failed.")
+            return -1L
+        }
         val id = dao.insertMemoryNote(
             MemoryNoteEntity(
                 title = cleanTitle,
-                content = EncryptedVaultHelper.encrypt(cleanBody),
+                content = encryptedBody,
                 category = category,
                 sourceChatId = sourceChatId
             )
@@ -214,16 +235,24 @@ class RavanRepository(
         return id
     }
 
-    suspend fun updateMemoryNote(note: MemoryNoteEntity, newTitle: String, newContent: String) {
+    suspend fun updateMemoryNote(note: MemoryNoteEntity, newTitle: String, newContent: String): Boolean {
         val cleanBody = SensitiveDataMasker.mask(newContent).sanitizedText
+        val encryptedBody = try {
+            EncryptedVaultHelper.encrypt(cleanBody)
+        } catch (_: IllegalStateException) {
+            logActivity("security", "Note update not saved: vault encryption failed.")
+            onEncryptionFailure?.invoke("Note update not saved: encryption failed.")
+            return false
+        }
         dao.updateMemoryNote(
             note.copy(
                 title = SensitiveDataMasker.mask(newTitle).sanitizedText.ifBlank { note.title },
-                content = EncryptedVaultHelper.encrypt(cleanBody),
+                content = encryptedBody,
                 updatedAt = System.currentTimeMillis()
             )
         )
         logActivity("saved", "Updated memory note: $newTitle")
+        return true
     }
 
     suspend fun deleteMemoryNote(id: Long) {
@@ -348,19 +377,30 @@ class RavanRepository(
                 .maxOrNull() ?: 1
             val nextVersion = maxPrev + 1
             val appended = "$previous\n\n--- Update v$nextVersion ($stamp) [$modeLabel] ---\n$cleanEntry"
-            updateMemoryNote(existing, existing.title, appended)
-            logActivity("saved", "Appended Plan Update v$nextVersion to '${existing.title}' (previous plans preserved).")
-            nextVersion to existing.id
+            val ok = updateMemoryNote(existing, existing.title, appended)
+            if (ok) {
+                logActivity("saved", "Appended Plan Update v$nextVersion to '${existing.title}' (previous plans preserved).")
+                nextVersion to existing.id
+            } else {
+                0 to -1L
+            }
         }
     }
 
     // Custom Answers
     suspend fun saveCustomAnswer(query: String, body: String, sourceCount: Int = 1): Long {
         val masked = SensitiveDataMasker.mask(body).sanitizedText
+        val encryptedBody = try {
+            EncryptedVaultHelper.encrypt(masked)
+        } catch (_: IllegalStateException) {
+            logActivity("security", "Custom answer not saved: vault encryption failed.")
+            onEncryptionFailure?.invoke("Custom answer not saved: encryption failed.")
+            return -1L
+        }
         val id = dao.insertCustomAnswer(
             CustomAnswerEntity(
                 triggerQuery = SensitiveDataMasker.mask(query).sanitizedText.take(100),
-                answerBody = EncryptedVaultHelper.encrypt(masked),
+                answerBody = encryptedBody,
                 sourceCount = sourceCount
             )
         )
@@ -368,15 +408,23 @@ class RavanRepository(
         return id
     }
 
-    suspend fun updateCustomAnswer(answer: CustomAnswerEntity, newQuery: String, newBody: String) {
+    suspend fun updateCustomAnswer(answer: CustomAnswerEntity, newQuery: String, newBody: String): Boolean {
+        val encryptedBody = try {
+            EncryptedVaultHelper.encrypt(SensitiveDataMasker.mask(newBody).sanitizedText)
+        } catch (_: IllegalStateException) {
+            logActivity("security", "Custom answer update not saved: vault encryption failed.")
+            onEncryptionFailure?.invoke("Custom answer update not saved: encryption failed.")
+            return false
+        }
         dao.updateCustomAnswer(
             answer.copy(
                 triggerQuery = SensitiveDataMasker.mask(newQuery).sanitizedText.take(100),
-                answerBody = EncryptedVaultHelper.encrypt(SensitiveDataMasker.mask(newBody).sanitizedText),
+                answerBody = encryptedBody,
                 updatedAt = System.currentTimeMillis()
             )
         )
         logActivity("saved", "Updated custom answer.")
+        return true
     }
 
     suspend fun deleteCustomAnswer(id: Long) {

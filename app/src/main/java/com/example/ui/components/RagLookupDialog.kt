@@ -164,11 +164,13 @@ fun RagLookupDialog(
                         color = RavanGreen
                     )
 
+                    val ragResultsScroll = rememberScrollState()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
+                            .ravanVerticalScrollbar(ragResultsScroll)
+                            .verticalScroll(ragResultsScroll),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (res.hits.isEmpty()) {

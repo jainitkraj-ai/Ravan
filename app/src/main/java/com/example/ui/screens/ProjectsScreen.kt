@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +64,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.GsdAutoRunState
 import com.example.core.ProjectFolderFile
 import com.example.core.ProjectFolderManager
 import com.example.core.RavanStatus
@@ -68,6 +72,8 @@ import com.example.data.ChatThreadEntity
 import com.example.data.ProjectEntity
 import com.example.data.ProjectProposalEntity
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanLazyVerticalScrollbar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanAmberBg
 import com.example.ui.theme.RavanBgDeep
@@ -98,6 +104,15 @@ fun ProjectsScreen(
     onRebuildProject: (ProjectEntity) -> Unit,
     onDeleteProject: (Long) -> Unit,
     onOpenProjectChat: (project: ProjectEntity, existingThreadId: Long?) -> Unit = { _, _ -> },
+    onStartProjectChatWithPrompt: (project: ProjectEntity, prompt: String, thinkMode: Boolean) -> Unit = { proj, _, _ ->
+        onOpenProjectChat(proj, null)
+    },
+    onDictate: (((String) -> Unit) -> Unit) = {},
+    onOpenProjectGsd: (project: ProjectEntity) -> Unit = {},
+    gsdBadgeForProject: (ProjectEntity) -> String = { "Discuss" },
+    gsdAutoRunState: GsdAutoRunState = GsdAutoRunState(),
+    onRunAutoGsd: (project: ProjectEntity) -> Unit = {},
+    onStopAutoGsd: () -> Unit = {},
     onListProjectFiles: (ProjectEntity) -> List<ProjectFolderFile> = { emptyList() },
     onReadProjectFile: (ProjectEntity, String) -> String = { _, _ -> "" },
     onSaveProjectNote: (project: ProjectEntity, title: String, content: String) -> Unit = { _, _, _ -> },
@@ -109,6 +124,7 @@ fun ProjectsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val projectsListState = rememberLazyListState()
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<ProjectEntity?>(null) }
     var openFolderProject by remember { mutableStateOf<ProjectEntity?>(null) }
@@ -134,6 +150,60 @@ fun ProjectsScreen(
         }
     }
 
+    val activeFolder = openFolderProject
+    Box(modifier = modifier.fillMaxSize()) {
+        if (activeFolder != null) {
+            val latestProj = projects.firstOrNull { it.id == activeFolder.id } ?: activeFolder
+            val folderFiles = remember(latestProj.id, latestProj.name, latestProj.updatedAt, filesVersion) {
+                onListProjectFiles(latestProj)
+            }
+            val projectThreads = remember(threads, latestProj.id) {
+                threads.filter { it.projectId == latestProj.id }
+            }
+            val gsdBadge = remember(latestProj.id, latestProj.updatedAt, filesVersion) {
+                gsdBadgeForProject(latestProj)
+            }
+            ProjectFolderDetailScreen(
+                project = latestProj,
+                projectThreads = projectThreads,
+                folderFiles = folderFiles,
+                gsdBadge = gsdBadge,
+                gsdAutoRunState = gsdAutoRunState,
+                onBack = { openFolderProject = null },
+                onStartChatWithPrompt = { prompt, thinkMode ->
+                    openFolderProject = null
+                    onStartProjectChatWithPrompt(latestProj, prompt, thinkMode)
+                },
+                onOpenThread = { tid ->
+                    openFolderProject = null
+                    onOpenProjectChat(latestProj, tid)
+                },
+                onOpenGsd = {
+                    openFolderProject = null
+                    onOpenProjectGsd(latestProj)
+                },
+                onRunAutoGsd = { onRunAutoGsd(latestProj) },
+                onStopAutoGsd = onStopAutoGsd,
+                onAddNote = { addNoteProject = latestProj },
+                onImportFile = {
+                    importTargetProject = latestProj
+                    onBeforeSystemPicker()
+                    filePicker.launch(arrayOf("*/*"))
+                },
+                onEditProject = { editingProject = latestProj },
+                onSyncChats = { onRebuildProject(latestProj) },
+                onDeleteProject = {
+                    openFolderProject = null
+                    onDeleteProject(latestProj.id)
+                },
+                onPreviewFile = { file ->
+                    val content = onReadProjectFile(latestProj, file.relativePath)
+                    previewFile = Triple(latestProj, file.name, content.ifBlank { "(Empty file)" })
+                },
+                onDeleteFile = { file -> onDeleteProjectFile(latestProj, file.relativePath) },
+                onDictateIntoPrompt = onDictate
+            )
+        } else {
     Scaffold(
         containerColor = RavanBgDeep,
         floatingActionButton = {
@@ -145,8 +215,7 @@ fun ProjectsScreen(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Create project folder")
             }
-        },
-        modifier = modifier
+        }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -162,8 +231,10 @@ fun ProjectsScreen(
             )
 
             LazyColumn(
+                state = projectsListState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .ravanLazyVerticalScrollbar(projectsListState)
                     .padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -379,196 +450,31 @@ fun ProjectsScreen(
                                     Text("Sync Chats", color = RavanTextSecondary)
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-    }
 
-    // Folder Workspace Dialog (browse files, notes, import files, and project chats)
-    openFolderProject?.let { proj ->
-        val folderFiles = remember(proj.id, proj.name, proj.updatedAt, filesVersion) {
-            onListProjectFiles(proj)
-        }
-        val projectThreads = remember(threads, proj.id) {
-            threads.filter { it.projectId == proj.id }
-        }
-
-        AlertDialog(
-            onDismissRequest = { openFolderProject = null },
-            containerColor = RavanSurfaceElevated,
-            title = {
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = RavanCyan)
-                        Text(proj.name, color = RavanTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text(
-                        text = ProjectFolderManager.displayFolderPath(proj.name),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RavanCyan
-                    )
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier.height(340.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Quick actions inside folder
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { addNoteProject = proj },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.NoteAdd, null, modifier = Modifier.size(15.dp), tint = RavanCyan)
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Note", color = RavanCyan)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                importTargetProject = proj
-                                onBeforeSystemPicker()
-                                filePicker.launch(arrayOf("*/*"))
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.AttachFile, null, modifier = Modifier.size(15.dp), tint = RavanBlueSoft)
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Import", color = RavanBlueSoft)
-                        }
-                        Button(
-                            onClick = {
-                                openFolderProject = null
-                                onOpenProjectChat(proj, null)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = RavanCyan),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("+ Chat", color = RavanBgDeep, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        item {
-                            Text(
-                                "Project Chats (${projectThreads.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RavanCyan
-                            )
-                        }
-                        if (projectThreads.isEmpty()) {
-                            item {
-                                Text(
-                                    "No chats in this project yet — tap \"+ Chat\" to start chatting inside this folder.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = RavanTextMuted
-                                )
+                            val gsdBadge = remember(proj.id, proj.updatedAt, filesVersion) {
+                                gsdBadgeForProject(proj)
                             }
-                        } else {
-                            items(projectThreads, key = { "pt_${it.id}" }) { t ->
-                                Surface(
-                                    color = RavanSurface,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, RavanBorderSubtle),
-                                    onClick = {
-                                        openFolderProject = null
-                                        onOpenProjectChat(proj, t.id)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Rounded.Chat, null, tint = RavanCyan, modifier = Modifier.size(16.dp))
-                                        Text(
-                                            t.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = RavanTextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text("Open", style = MaterialTheme.typography.labelSmall, color = RavanCyan)
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            HorizontalDivider(color = RavanBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-                            Text(
-                                "Files Stored in Folder (${folderFiles.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RavanCyan
-                            )
-                        }
-                        items(folderFiles, key = { it.relativePath }) { file ->
-                            Surface(
-                                color = RavanSurfaceHigh,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, RavanBorderSubtle),
-                                onClick = {
-                                    if (file.isTextReadable) {
-                                        val content = onReadProjectFile(proj, file.relativePath)
-                                        previewFile = Triple(proj, file.name, content.ifBlank { "(Empty file)" })
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
+                            OutlinedButton(
+                                onClick = { onOpenProjectGsd(proj) },
+                                border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("open_project_gsd_${proj.id}")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Description, null, tint = RavanBlueSoft, modifier = Modifier.size(16.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            file.name,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = RavanTextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            "${file.folderGroup} • ${file.sizeBytes} B",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = RavanTextMuted
-                                        )
-                                    }
-                                    if (file.name != "project_details.md") {
-                                        IconButton(onClick = { onDeleteProjectFile(proj, file.relativePath) }) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete file", tint = RavanTextMuted, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
+                                Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(16.dp), tint = RavanCyan)
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("GSD Flow  •  $gsdBadge", color = RavanCyan, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { openFolderProject = null }) {
-                    Text("Close", color = RavanCyan)
-                }
             }
-        )
+        }
     }
+    }
+    // End of Projects list vs full-screen ProjectFolderDetailScreen switcher
 
     // Add Note directly into Project Folder
     addNoteProject?.let { proj ->
@@ -580,7 +486,13 @@ fun ProjectsScreen(
             containerColor = RavanSurfaceElevated,
             title = { Text("Save Note to '${proj.name}'", color = RavanTextPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val noteScroll = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .ravanVerticalScrollbar(noteScroll)
+                        .verticalScroll(noteScroll),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         "Saved into ${ProjectFolderManager.displayFolderPath(proj.name)}notes/",
                         style = MaterialTheme.typography.labelSmall,
@@ -621,6 +533,7 @@ fun ProjectsScreen(
 
     // Preview text/md/chat file stored in project folder
     previewFile?.let { (proj, fileName, textContent) ->
+        val previewScroll = rememberScrollState()
         AlertDialog(
             onDismissRequest = { previewFile = null },
             containerColor = RavanSurfaceElevated,
@@ -628,8 +541,10 @@ fun ProjectsScreen(
             text = {
                 Column(
                     modifier = Modifier
-                        .height(300.dp)
-                        .verticalScroll(rememberScrollState())
+                        .height(320.dp)
+                        .fillMaxWidth()
+                        .ravanVerticalScrollbar(previewScroll)
+                        .verticalScroll(previewScroll)
                         .background(RavanSurface, RoundedCornerShape(12.dp))
                         .padding(12.dp)
                 ) {
@@ -653,7 +568,13 @@ fun ProjectsScreen(
             containerColor = RavanSurfaceElevated,
             title = { Text("New Project Folder", color = RavanTextPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val createScroll = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .ravanVerticalScrollbar(createScroll)
+                        .verticalScroll(createScroll),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (name.isNotBlank()) {
                         Text(
                             "Folder: ${ProjectFolderManager.displayFolderPath(name)}",
@@ -661,10 +582,10 @@ fun ProjectsScreen(
                             color = RavanCyan
                         )
                     }
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Project name") }, singleLine = true)
-                    OutlinedTextField(value = goal, onValueChange = { goal = it }, label = { Text("Goal") }, maxLines = 3)
-                    OutlinedTextField(value = decisions, onValueChange = { decisions = it }, label = { Text("Key decisions (optional)") }, maxLines = 3)
-                    OutlinedTextField(value = nextSteps, onValueChange = { nextSteps = it }, label = { Text("Next steps (optional)") }, maxLines = 3)
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Project name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = goal, onValueChange = { goal = it }, label = { Text("Goal") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = decisions, onValueChange = { decisions = it }, label = { Text("Key decisions (optional)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = nextSteps, onValueChange = { nextSteps = it }, label = { Text("Next steps (optional)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -697,13 +618,19 @@ fun ProjectsScreen(
             containerColor = RavanSurfaceElevated,
             title = { Text("Edit Project Folder", color = RavanTextPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Project name") }, singleLine = true)
-                    OutlinedTextField(value = goal, onValueChange = { goal = it }, label = { Text("Goal") }, maxLines = 2)
-                    OutlinedTextField(value = decisions, onValueChange = { decisions = it }, label = { Text("Decisions") }, maxLines = 2)
-                    OutlinedTextField(value = builtSoFar, onValueChange = { builtSoFar = it }, label = { Text("Built so far") }, maxLines = 2)
-                    OutlinedTextField(value = statusText, onValueChange = { statusText = it }, label = { Text("Status") }, singleLine = true)
-                    OutlinedTextField(value = nextSteps, onValueChange = { nextSteps = it }, label = { Text("Next steps") }, maxLines = 2)
+                val editScroll = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .ravanVerticalScrollbar(editScroll)
+                        .verticalScroll(editScroll),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Project name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = goal, onValueChange = { goal = it }, label = { Text("Goal") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = decisions, onValueChange = { decisions = it }, label = { Text("Decisions") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = builtSoFar, onValueChange = { builtSoFar = it }, label = { Text("Built so far") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = statusText, onValueChange = { statusText = it }, label = { Text("Status") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = nextSteps, onValueChange = { nextSteps = it }, label = { Text("Next steps") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -731,6 +658,7 @@ fun ProjectsScreen(
             }
         )
     }
+    } // end Box
 }
 
 @Composable

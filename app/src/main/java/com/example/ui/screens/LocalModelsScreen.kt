@@ -46,6 +46,7 @@ import com.example.core.RavanStatus
 import com.example.data.RavanSettingsState
 import com.example.ui.components.FirebaseRequiredNoticeBanner
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanBgDeep
@@ -69,12 +70,17 @@ fun LocalModelsScreen(
     telemetry: DeviceResourceSnapshot,
     isImportingGguf: Boolean = false,
     nativeRuntimeAvailable: Boolean = false,
+    isModelLoaded: Boolean = false,
+    isLoadingModel: Boolean = false,
+    runtimeName: String = "",
     showMenuButton: Boolean,
     onMenuClick: () -> Unit,
     onSearchClick: () -> Unit,
     onRefreshTelemetry: () -> Unit,
     onImportGgufModel: (Uri) -> Unit = {},
     onRemoveGgufModel: () -> Unit = {},
+    onLoadModel: () -> Unit = {},
+    onUnloadModel: () -> Unit = {},
     onBeforeSystemPicker: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -109,11 +115,13 @@ fun LocalModelsScreen(
             status = status
         )
 
+        val modelsScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(modelsScroll)
+                .verticalScroll(modelsScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -150,13 +158,15 @@ fun LocalModelsScreen(
                         }
                         Text(
                             text = when {
+                                hasModel && nativeRuntimeAvailable && isModelLoaded -> "LOADED"
                                 hasModel && nativeRuntimeAvailable -> "READY"
                                 hasModel -> "LINKED"
                                 else -> "EMPTY"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                             color = when {
-                                hasModel && nativeRuntimeAvailable -> RavanGreen
+                                hasModel && nativeRuntimeAvailable && isModelLoaded -> RavanGreen
+                                hasModel && nativeRuntimeAvailable -> RavanCyan
                                 hasModel -> RavanCyan
                                 else -> RavanTextMuted
                             }
@@ -258,10 +268,45 @@ fun LocalModelsScreen(
 
                         if (!nativeRuntimeAvailable) {
                             Text(
-                                text = "Runtime note: Model header is verified and RAG context packets are ready. To execute tokens on-device, link a compiled ARM64 llama.cpp native library (.aar/.so) after exporting to Android Studio.",
+                                text = "ARM64 llama.cpp CMake & JNI bridge are wired in app/src/main/cpp/. Run bash scripts/setup_llama_cpp.sh and build in Android Studio with NDK & CMake to bundle libllama_ravan.so.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RavanAmber
                             )
+                        } else {
+                            if (runtimeName.isNotBlank()) {
+                                Text(
+                                    text = runtimeName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    color = RavanGreen
+                                )
+                            }
+                            Button(
+                                onClick = { if (isModelLoaded) onUnloadModel() else onLoadModel() },
+                                enabled = !isLoadingModel,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isModelLoaded) RavanSurfaceElevated else RavanBlue
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag(if (isModelLoaded) "unload_gguf_button" else "load_gguf_button")
+                            ) {
+                                if (isLoadingModel) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Text("Loading Model…", color = Color.White)
+                                } else {
+                                    Text(
+                                        text = if (isModelLoaded) "Unload Model from RAM" else "Load Model into RAM",
+                                        color = if (isModelLoaded) RavanCyan else Color.White
+                                    )
+                                }
+                            }
                         }
 
                         Row(
@@ -367,10 +412,10 @@ fun LocalModelsScreen(
                 detail = "Handles memory recall, custom answers, GST/EMI/discount/math, date/time, UUID/SHA-256, static code inspection, and text analysis."
             )
             EngineCard(
-                name = "Analysis Lab",
+                name = "Built-in Chat Analysis Engine",
                 state = "ACTIVE",
                 stateColor = RavanGreen,
-                detail = "TF-IDF summarization, entity extraction, CSV stats & charts, JSON/log triage, text diff, and knowledge graph."
+                detail = "Runs automatically when you ask to analyze text, CSV stats, JSON, logs, diffs, chats, or your vault graph right inside chat."
             )
             EngineCard(
                 name = "Multi-Entity Vault Search",

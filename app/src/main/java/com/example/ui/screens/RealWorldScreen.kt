@@ -75,6 +75,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.RavanStatus
 import com.example.ui.components.FirebaseRequiredNoticeBanner
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanAmberBg
 import com.example.ui.theme.RavanBgDeep
@@ -141,12 +142,14 @@ fun RealWorldScreen(
             status = status
         )
 
+        val realWorldScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(realWorldScroll)
+                .verticalScroll(realWorldScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

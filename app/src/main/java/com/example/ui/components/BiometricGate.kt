@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Settings
@@ -76,8 +78,8 @@ private fun hasEnrolledBiometric(context: android.content.Context): Boolean {
 }
 
 /**
- * Strict fingerprint-only app lock screen (no bypass, no separate app-lock PIN).
- * Auto-prompts native Android BiometricPrompt immediately on launch/resume.
+ * Fingerprint app lock screen with a temporary Continue Without Fingerprint button
+ * enabled for preview/testing. Auto-prompts native Android BiometricPrompt when enrolled.
  */
 @Composable
 fun BiometricLockScreen(
@@ -172,6 +174,7 @@ fun BiometricLockScreen(
         }
     }
 
+    val gateScroll = rememberScrollState()
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -180,6 +183,8 @@ fun BiometricLockScreen(
             )
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
+            .ravanVerticalScrollbar(gateScroll)
+            .verticalScroll(gateScroll)
             .padding(horizontal = 24.dp, vertical = 32.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -251,6 +256,18 @@ fun BiometricLockScreen(
                     Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = Color.White)
                     Spacer(modifier = Modifier.size(8.dp))
                     Text("Unlock with Fingerprint", color = Color.White)
+                }
+
+                OutlinedButton(
+                    onClick = onUnlocked,
+                    border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("preview_continue_button")
+                ) {
+                    Text("Continue Without Fingerprint", color = RavanCyan)
                 }
 
                 if (!canAuthenticate) {

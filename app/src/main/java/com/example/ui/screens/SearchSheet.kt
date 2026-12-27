@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.data.SearchHit
+import com.example.ui.components.ravanHorizontalScrollbar
+import com.example.ui.components.ravanLazyVerticalScrollbar
 import com.example.ui.theme.RavanBgNavy
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBorderSubtle
@@ -95,10 +98,12 @@ fun VaultSearchSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            val filterScroll = rememberScrollState()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .ravanHorizontalScrollbar(filterScroll)
+                    .horizontalScroll(filterScroll),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 filters.forEach { f ->
@@ -114,10 +119,13 @@ fun VaultSearchSheet(
                 }
             }
 
+            val resultsListState = rememberLazyListState()
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp),
+                    .height(300.dp)
+                    .ravanLazyVerticalScrollbar(resultsListState),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (query.isNotBlank() && results.isEmpty()) {

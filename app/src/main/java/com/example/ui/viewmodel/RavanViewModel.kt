@@ -20,10 +20,20 @@ import com.example.core.AutomationEngine
 import com.example.core.AutomationMode
 import com.example.core.AutomationRun
 import com.example.core.AutomationStep
+import com.example.core.BackgroundWorkState
 import com.example.core.CommandParser
 import com.example.core.DeviceResourceSnapshot
 import com.example.core.DeviceTelemetry
 import com.example.core.GgufHeaderParser
+import com.example.core.GsdAutoRunPhaseStatus
+import com.example.core.GsdAutoRunState
+import com.example.core.GsdAutoRunStep
+import com.example.core.GsdContextPacket
+import com.example.core.GsdProjectState
+import com.example.core.GsdPhase
+import com.example.core.GsdWorkflowEngine
+import com.example.core.SensitiveDataMasker
+import com.example.core.LlamaCppRuntime
 import com.example.core.LocalModelRuntime
 import com.example.core.LocalRagEngine
 import com.example.core.ParsedCommand
@@ -32,12 +42,12 @@ import com.example.core.ProjectFolderManager
 import com.example.core.RagQueryResult
 import com.example.core.RagSourceDocument
 import com.example.core.RagSourceKind
+import com.example.core.RavanBackgroundService
 import com.example.core.RavanLanguage
 import com.example.core.RavanNotifier
 import com.example.core.RavanStatus
 import com.example.core.StepStatus
 import com.example.core.TargetExternalApp
-import com.example.core.UnlinkedLlamaCppRuntime
 import com.example.data.ActivityLogEntity
 import com.example.data.ChatThreadEntity
 import com.example.data.CustomAnswerEntity
@@ -53,6 +63,7 @@ import com.example.data.TaskResponsibilityEntity
 import com.example.overlay.OverlayStateHolder
 import com.example.overlay.RavanOverlayService
 import com.example.voice.OnDeviceSpeechManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -178,6 +189,7 @@ class RavanViewModel(
     val showFloatingPanel: StateFlow<Boolean> = _showFloatingPanel.asStateFlow()
 
     val isSystemOverlayRunning: StateFlow<Boolean> = OverlayStateHolder.isRunning
+    val backgroundWork: StateFlow<BackgroundWorkState> = RavanBackgroundService.workState
 
     private val _projectFilesVersion = MutableStateFlow(0)
     val projectFilesVersion: StateFlow<Int> = _projectFilesVersion.asStateFlow()
@@ -224,11 +236,34 @@ class RavanViewModel(
     private val _telemetry = MutableStateFlow(DeviceTelemetry.snapshot(app))
     val telemetry: StateFlow<DeviceResourceSnapshot> = _telemetry.asStateFlow()
 
-    // Plug-in hook for native llama.cpp ARM64 runtime once exported to Android Studio
-    val localModelRuntime: LocalModelRuntime = UnlinkedLlamaCppRuntime()
+    // Native ARM64 llama.cpp JNI runtime (active automatically when libllama_ravan.so is compiled)
+    private val llamaRuntime = LlamaCppRuntime(app)
+    val localModelRuntime: LocalModelRuntime = llamaRuntime
+    val isGgufModelLoaded: StateFlow<Boolean> = llamaRuntime.isModelLoaded
 
     private val _isImportingGguf = MutableStateFlow(false)
     val isImportingGguf: StateFlow<Boolean> = _isImportingGguf.asStateFlow()
+
+    private val _isLoadingGgufModel = MutableStateFlow(false)
+    val isLoadingGgufModel: StateFlow<Boolean> = _isLoadingGgufModel.asStateFlow()
+
+    private val _activeGsdState = MutableStateFlow<GsdProjectState?>(null)
+    val activeGsdState: StateFlow<GsdProjectState?> = _activeGsdState.asStateFlow()
+
+    private val _activeGsdPacket = MutableStateFlow<GsdContextPacket?>(null)
+    val activeGsdPacket: StateFlow<GsdContextPacket?> = _activeGsdPacket.asStateFlow()
+
+    private val _isRunningGsdModel = MutableStateFlow(false)
+    val isRunningGsdModel: StateFlow<Boolean> = _isRunningGsdModel.asStateFlow()
+
+    private val _gsdBadges = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val gsdBadges: StateFlow<Map<Long, String>> = _gsdBadges.asStateFlow()
+
+    private val _gsdAutoRunState = MutableStateFlow(GsdAutoRunState())
+    val gsdAutoRunState: StateFlow<GsdAutoRunState> = _gsdAutoRunState.asStateFlow()
+
+    private var gsdAutoJob: Job? = null
+    private var lastGsdRagResult: RagQueryResult? = null
 
     private var silenceJob: Job? = null
     private var chatJob: Job? = null
@@ -242,6 +277,7 @@ class RavanViewModel(
     val onDeviceSpeechAvailable: StateFlow<Boolean> = speechManager.onDeviceSpeechAvailable
 
     init {
+        repository.onEncryptionFailure = { message -> notify(message) }
         viewModelScope.launch {
             settings.collect { s ->
                 if (!lockEvaluatedOnce) {
@@ -571,6 +607,7 @@ class RavanViewModel(
     fun stopAll() {
         speechManager.stopListening()
         speechManager.stopSpeaking()
+        RavanBackgroundService.stop(app)
         silenceJob?.cancel()
         chatJob?.cancel()
         chatJob = null
@@ -804,6 +841,62 @@ class RavanViewModel(
                                 sourceRef = "Chat Summary"
                             )
                         }
+                    } else if (AdvancedAnalysisEngine.isAnalysisCommand(trimmed)) {
+                        val vaultNodes = buildList {
+                            memoryNotes.value.forEach { n ->
+                                add(
+                                    com.example.core.KnowledgeNode(
+                                        id = "n_${n.id}",
+                                        label = n.title,
+                                        type = "Note",
+                                        keywords = AdvancedAnalysisEngine.extractImportantKeywords("${n.title} ${n.category}")
+                                    )
+                                )
+                            }
+                            projects.value.forEach { p ->
+                                add(
+                                    com.example.core.KnowledgeNode(
+                                        id = "p_${p.id}",
+                                        label = p.name,
+                                        type = "Project",
+                                        keywords = AdvancedAnalysisEngine.extractImportantKeywords("${p.name} ${p.goal} ${p.decisions}")
+                                    )
+                                )
+                            }
+                            tasks.value.forEach { t ->
+                                add(
+                                    com.example.core.KnowledgeNode(
+                                        id = "t_${t.id}",
+                                        label = t.title,
+                                        type = "Task",
+                                        keywords = AdvancedAnalysisEngine.extractImportantKeywords("${t.title} ${t.boundaries}")
+                                    )
+                                )
+                            }
+                            customAnswers.value.forEach { a ->
+                                add(
+                                    com.example.core.KnowledgeNode(
+                                        id = "a_${a.id}",
+                                        label = a.triggerQuery,
+                                        type = "Answer",
+                                        keywords = AdvancedAnalysisEngine.extractImportantKeywords(a.triggerQuery)
+                                    )
+                                )
+                            }
+                        }
+                        val transcript = repository.buildThreadTranscript(threadId)
+                        val (sourceLabel, analysisText) = withContext(Dispatchers.Default) {
+                            AdvancedAnalysisEngine.runSmartAnalysis(
+                                prompt = trimmed,
+                                attachedText = attachedPreview,
+                                chatTranscript = transcript,
+                                vaultNodes = vaultNodes
+                            )
+                        }
+                        AiReply(
+                            text = analysisText,
+                            sourceRef = sourceLabel
+                        )
                     } else if (LocalRagEngine.isRagQuery(trimmed)) {
                         val ragDocs = buildRagDocumentsForThread(
                             threadId = threadId,
@@ -814,10 +907,20 @@ class RavanViewModel(
                             LocalRagEngine.query(trimmed, ragDocs)
                         }
                         val hasModel = settings.value.ggufModelUri.isNotBlank()
-                        AiReply(
-                            text = LocalRagEngine.formatChatReply(ragResult, hasModel),
-                            sourceRef = "Offline Hybrid RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${ragResult.latencyMs}ms)"
-                        )
+                        val generated = if (llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value) {
+                            llamaRuntime.generate(ragResult.contextPacket, trimmed, maxTokens = 384).getOrNull()
+                        } else null
+                        if (!generated.isNullOrBlank()) {
+                            AiReply(
+                                text = generated,
+                                sourceRef = "llama.cpp + Offline RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${ragResult.latencyMs}ms)"
+                            )
+                        } else {
+                            AiReply(
+                                text = LocalRagEngine.formatChatReply(ragResult, hasModel),
+                                sourceRef = "Offline Hybrid RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${ragResult.latencyMs}ms)"
+                            )
+                        }
                     } else {
                         aiRepository.chatReply(
                             prompt = promptForEngine,
@@ -871,7 +974,7 @@ class RavanViewModel(
                             isSampleAi = reply.isSampleResponse,
                             updateTitleIfFirst = isNewThread || isGenericThreadTitle(threadTitle)
                         )
-                        if (currentThreadProjectId != null && activeProject != null) {
+                        if (msgId >= 0L && currentThreadProjectId != null && activeProject != null) {
                             ProjectFolderManager.appendChatTurn(
                                 context = app,
                                 projectName = activeProject.name,
@@ -882,7 +985,7 @@ class RavanViewModel(
                             )
                             _projectFilesVersion.value += 1
                         }
-                        if (reply.proposedProjectNote != null && activeProject != null) {
+                        if (msgId >= 0L && reply.proposedProjectNote != null && activeProject != null) {
                             repository.proposeProjectUpdate(
                                 projectId = activeProject.id,
                                 fieldName = reply.proposedField ?: "nextSteps",
@@ -1016,15 +1119,16 @@ class RavanViewModel(
     // Memory & Custom Answers
     fun saveNote(title: String, content: String, category: String = "fact", sourceChatId: Long? = null) {
         viewModelScope.launch {
-            repository.saveMemoryNote(title, content, category, sourceChatId)
-            notify("Saved to encrypted local memory.")
+            val id = repository.saveMemoryNote(title, content, category, sourceChatId)
+            if (id >= 0L) notify("Saved to encrypted local memory.")
         }
     }
 
     fun updateNote(note: MemoryNoteEntity, title: String, content: String) {
         viewModelScope.launch {
-            repository.updateMemoryNote(note, title, content)
-            notify("Memory note updated.")
+            if (repository.updateMemoryNote(note, title, content)) {
+                notify("Memory note updated.")
+            }
         }
     }
 
@@ -1032,15 +1136,16 @@ class RavanViewModel(
 
     fun saveCustomAnswer(query: String, body: String, sourceCount: Int = 1) {
         viewModelScope.launch {
-            repository.saveCustomAnswer(query, body, sourceCount)
-            notify("Custom answer saved word-for-word.")
+            val id = repository.saveCustomAnswer(query, body, sourceCount)
+            if (id >= 0L) notify("Custom answer saved word-for-word.")
         }
     }
 
     fun updateCustomAnswer(answer: CustomAnswerEntity, query: String, body: String) {
         viewModelScope.launch {
-            repository.updateCustomAnswer(answer, query, body)
-            notify("Custom answer updated.")
+            if (repository.updateCustomAnswer(answer, query, body)) {
+                notify("Custom answer updated.")
+            }
         }
     }
 
@@ -1097,6 +1202,33 @@ class RavanViewModel(
             _navigateRequestRoute.value = "chats"
             _projectFilesVersion.value += 1
             notify("Chatting inside project folder '${project.name}'.")
+        }
+    }
+
+    fun startProjectChatWithPrompt(project: ProjectEntity, prompt: String, thinkMode: Boolean) {
+        viewModelScope.launch {
+            ProjectFolderManager.syncProjectDetails(app, project)
+            val existingTitles = threads.value.map { it.title.lowercase() }.toSet()
+            var nextNum = threads.value.count { it.projectId == project.id } + 1
+            var uniqueTitle = if (prompt.isNotBlank()) prompt.take(32) else "${project.name.take(22)} • Chat #$nextNum"
+            while (existingTitles.contains(uniqueTitle.lowercase())) {
+                nextNum++
+                uniqueTitle = "${project.name.take(22)} • Chat #$nextNum"
+            }
+            val newThreadId = repository.createThread(
+                title = uniqueTitle,
+                projectId = project.id
+            )
+            _activeThreadId.value = newThreadId
+            _chatMode.value = if (thinkMode) ChatMode.PLAN else ChatMode.DEFAULT
+            _navigateRequestRoute.value = "chats"
+            _projectFilesVersion.value += 1
+            if (prompt.isNotBlank()) {
+                sendChatMessage(
+                    rawInput = prompt,
+                    overrideMode = if (thinkMode) ChatMode.PLAN else ChatMode.DEFAULT
+                )
+            }
         }
     }
 
@@ -1374,8 +1506,9 @@ class RavanViewModel(
         viewModelScope.launch {
             repository.logActivity("did", "Handed off Step ${step.index} to ${targetApp.label}: ${step.title.take(70)}")
         }
+        RavanBackgroundService.keepAliveForExternalApp(app, targetApp.label, step.title)
         RavanNotifier.notifyHandoffReady(app, targetApp.label, step.title)
-        notify("Copied command prompt for ${targetApp.label}. Share reply back to RAVAN anytime.")
+        notify("Copied prompt for ${targetApp.label}. RAVAN stays alive in background — share reply back anytime.")
     }
 
     fun recordFullHandoffEvent(targetApp: TargetExternalApp) {
@@ -1383,8 +1516,24 @@ class RavanViewModel(
         viewModelScope.launch {
             repository.logActivity("did", "Sent ONE-SHOT Full & Final Output prompt for '${run.title}' to ${targetApp.label}.")
         }
+        RavanBackgroundService.keepAliveForExternalApp(app, targetApp.label, run.title)
         RavanNotifier.notifyHandoffReady(app, targetApp.label, "FULL FINAL OUTPUT: ${run.title}")
-        notify("Full Final Output prompt copied for ${targetApp.label}. Share or Copy the reply back & tap Grab Clipboard.")
+        notify("Full prompt copied for ${targetApp.label}. RAVAN stays alive in background until you share or paste back.")
+    }
+
+    fun toggleBackgroundWork() {
+        if (RavanBackgroundService.workState.value.isRunning) {
+            RavanBackgroundService.stop(app)
+            notify("Background work service stopped.")
+        } else {
+            RavanBackgroundService.startWork(
+                context = app,
+                title = "RAVAN Running in Background",
+                detail = "Ready for screen-off local work and companion tasks with Claude, ChatGPT, and Gemini.",
+                keepAwake = true
+            )
+            notify("Background keep-alive started (screen-off & multi-app ready).")
+        }
     }
 
     /**
@@ -1434,6 +1583,13 @@ class RavanViewModel(
             }
 
             finalizeUpdatedRun(current, updatedSteps, "Applied ONE-SHOT Full & Final Output")
+            if (RavanBackgroundService.workState.value.isRunning) {
+                RavanBackgroundService.completeWork(
+                    context = app,
+                    title = "RAVAN Task Finished",
+                    summary = "Applied final output for \"${current.title.take(60)}\" and saved to Notes."
+                )
+            }
         }
     }
 
@@ -1825,9 +1981,614 @@ class RavanViewModel(
         }
     }
 
+    fun loadLinkedGgufModel() = viewModelScope.launch {
+        val uriStr = settings.value.ggufModelUri
+        if (uriStr.isBlank()) {
+            notify("Link a .gguf model first.")
+            return@launch
+        }
+        _isLoadingGgufModel.value = true
+        try {
+            val ctxLen = settings.value.ggufModelContextLen.takeIf { it >= 512 }?.coerceAtMost(4096) ?: 2048
+            val label = settings.value.ggufModelName.ifBlank { settings.value.ggufModelFileName }
+            val result = llamaRuntime.loadModelFromUri(
+                uri = Uri.parse(uriStr),
+                modelLabel = label,
+                nCtx = ctxLen
+            )
+            result.onSuccess { msg ->
+                refreshTelemetry()
+                notify(msg)
+            }.onFailure { err ->
+                notify(err.localizedMessage ?: "Failed to load .gguf model.")
+            }
+        } finally {
+            _isLoadingGgufModel.value = false
+        }
+    }
+
+    fun unloadGgufModel() {
+        llamaRuntime.unload()
+        refreshTelemetry()
+        notify("Model unloaded from RAM.")
+    }
+
     fun removeGgufModel() = viewModelScope.launch {
+        llamaRuntime.unload()
         repository.preferences.clearGgufModel()
         notify("Local .gguf model unlinked.")
+    }
+
+    // --- Customized Offline GSD Core Workflow ---
+
+    fun getGsdBadgeForProject(project: ProjectEntity): String {
+        _gsdBadges.value[project.id]?.let { return it }
+        if (!ProjectFolderManager.hasGsdState(app, project.name)) return "Discuss"
+        val loaded = readGsdStateSync(project)
+        val label = loaded.badgeLabel
+        _gsdBadges.value = _gsdBadges.value + (project.id to label)
+        return label
+    }
+
+    private fun readGsdStateSync(project: ProjectEntity): GsdProjectState {
+        return if (ProjectFolderManager.hasGsdState(app, project.name)) {
+            GsdWorkflowEngine.parseFromFiles(
+                projectId = project.id,
+                projectName = project.name,
+                stateMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_STATE),
+                roadmapMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_ROADMAP),
+                planMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_PLAN),
+                decisionsMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_DECISIONS),
+                verifyMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_VERIFY)
+            )
+        } else {
+            GsdWorkflowEngine.createSeedState(
+                projectId = project.id,
+                projectName = project.name,
+                goal = project.goal,
+                existingDecisions = project.decisions,
+                existingNextSteps = project.nextSteps
+            )
+        }
+    }
+
+    private suspend fun persistGsdState(state: GsdProjectState) = withContext(Dispatchers.IO) {
+        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_STATE, GsdWorkflowEngine.serializeStateMd(state))
+        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_ROADMAP, GsdWorkflowEngine.serializeRoadmapMd(state))
+        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_PLAN, GsdWorkflowEngine.serializePlanMd(state))
+        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_DECISIONS, GsdWorkflowEngine.serializeDecisionsMd(state))
+        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_VERIFY, GsdWorkflowEngine.serializeVerifyMd(state))
+    }
+
+    fun openProjectGsd(project: ProjectEntity) = viewModelScope.launch {
+        val loaded = withContext(Dispatchers.IO) {
+            val state = readGsdStateSync(project)
+            persistGsdState(state)
+            state
+        }
+        lastGsdRagResult = null
+        _activeGsdState.value = loaded
+        _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(loaded, null)
+        _gsdBadges.value = _gsdBadges.value + (project.id to loaded.badgeLabel)
+        _projectFilesVersion.value += 1
+        refreshGsdRagPacket(silent = true)
+    }
+
+    fun closeProjectGsd() {
+        _activeGsdState.value = null
+        _activeGsdPacket.value = null
+        lastGsdRagResult = null
+    }
+
+    fun updateGsdState(
+        autoAdvance: Boolean = false,
+        transform: (GsdProjectState) -> GsdProjectState
+    ) {
+        val current = _activeGsdState.value ?: return
+        var updated = transform(current).copy(lastUpdated = com.example.core.currentGsdTimestamp())
+        if (autoAdvance && updated.autoMode) {
+            updated = GsdWorkflowEngine.autoAdvancePhaseIfReady(updated)
+        }
+        _activeGsdState.value = updated
+        _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(updated, lastGsdRagResult)
+        _gsdBadges.value = _gsdBadges.value + (updated.projectId to updated.badgeLabel)
+        viewModelScope.launch {
+            persistGsdState(updated)
+            _projectFilesVersion.value += 1
+        }
+    }
+
+    fun setGsdAutoMode(enabled: Boolean) {
+        updateGsdState { it.copy(autoMode = enabled) }
+        notify(if (enabled) "Auto-GSD mode enabled." else "Auto-GSD mode paused (manual steps).")
+    }
+
+    fun setGsdAutoShip(enabled: Boolean) {
+        updateGsdState { it.copy(autoShip = enabled) }
+        notify(if (enabled) "Auto-ship enabled when all checks pass." else "Auto-ship disabled (stops at Ship for review).")
+    }
+
+    fun stopAutoGsd() {
+        gsdAutoJob?.cancel()
+        gsdAutoJob = null
+        val cur = _gsdAutoRunState.value
+        _gsdAutoRunState.value = cur.copy(
+            isRunning = false,
+            currentPhase = null,
+            statusMessage = "Auto-GSD stopped by user.",
+            finishedAt = com.example.core.currentGsdTimestamp()
+        )
+        RavanBackgroundService.stop(app)
+        notify("Auto-GSD stopped.")
+    }
+
+    /**
+     * Runs the 5-step GSD loop automatically (Discuss -> Plan -> Execute -> Verify -> Ship)
+     * using real project files, encrypted chat history, Offline Hybrid RAG, secret scanning,
+     * and the loaded local .gguf model when available. Runs inside RavanBackgroundService so
+     * work finishes even when the screen turns off or the user switches apps.
+     */
+    fun runAutoGsd(project: ProjectEntity? = null) {
+        if (_gsdAutoRunState.value.isRunning) {
+            notify("Auto-GSD is already running.")
+            return
+        }
+        val targetProject = project
+            ?: _activeGsdState.value?.let { st -> projects.value.firstOrNull { it.id == st.projectId } }
+            ?: return
+
+        fun stepListWith(
+            phase: GsdPhase,
+            status: GsdAutoRunPhaseStatus,
+            detail: String,
+            existing: List<GsdAutoRunStep>
+        ): List<GsdAutoRunStep> = existing.map { step ->
+            if (step.phase == phase) step.copy(status = status, detail = detail) else step
+        }
+
+        val initialSteps = GsdPhase.entries.map { GsdAutoRunStep(it, GsdAutoRunPhaseStatus.PENDING, "") }
+        _gsdAutoRunState.value = GsdAutoRunState(
+            isRunning = true,
+            projectId = targetProject.id,
+            projectName = targetProject.name,
+            currentPhase = GsdPhase.DISCUSS,
+            statusMessage = "Starting automatic GSD loop for ${targetProject.name}…",
+            steps = initialSteps
+        )
+
+        gsdAutoJob = viewModelScope.launch {
+            val useLocalModel = llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value
+            RavanBackgroundService.startWork(
+                context = app,
+                title = "RAVAN Auto-GSD Running",
+                detail = "Running 5-step GSD loop for ${targetProject.name} (continues with screen off).",
+                keepAwake = true
+            )
+
+            suspend fun syncState(st: GsdProjectState) {
+                persistGsdState(st)
+                if (_activeGsdState.value?.projectId == st.projectId) {
+                    _activeGsdState.value = st
+                    _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(st, lastGsdRagResult)
+                }
+                _gsdBadges.value = _gsdBadges.value + (st.projectId to st.badgeLabel)
+                _projectFilesVersion.value += 1
+            }
+
+            try {
+                // Load current state + project files + recent chat
+                var state = withContext(Dispatchers.IO) {
+                    val existing = if (_activeGsdState.value?.projectId == targetProject.id) {
+                        _activeGsdState.value!!
+                    } else {
+                        readGsdStateSync(targetProject)
+                    }
+                    existing.copy(activePhase = GsdPhase.DISCUSS)
+                }
+                syncState(state)
+
+                val projectFiles = withContext(Dispatchers.IO) {
+                    ProjectFolderManager.listFiles(app, targetProject.name)
+                        .filter { it.folderGroup != "GSD State" }
+                }
+                val textFiles = withContext(Dispatchers.IO) {
+                    projectFiles
+                        .filter { it.isTextReadable && it.sizeBytes <= 256L * 1024L }
+                        .take(15)
+                        .mapNotNull { pf ->
+                            val content = ProjectFolderManager.readFileText(app, targetProject.name, pf.relativePath)
+                            if (content.isBlank()) null else pf to content
+                        }
+                }
+                val sourceNames = projectFiles.map { it.name }
+                val latestThreadId = threads.value
+                    .filter { it.projectId == targetProject.id }
+                    .maxByOrNull { it.updatedAt }?.id
+                val recentChatMsgs = if (latestThreadId != null) {
+                    repository.getMessagesForThreadOnce(latestThreadId).takeLast(10)
+                } else emptyList()
+                val chatExcerpt = recentChatMsgs.joinToString("\n") { m ->
+                    buildString {
+                        if (!m.promptDeleted && m.promptText.isNotBlank()) appendLine(m.promptText)
+                        if (!m.responseDeleted && m.responseText.isNotBlank()) appendLine(m.responseText)
+                    }
+                }
+
+                // --- 01 DISCUSS ---
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    currentPhase = GsdPhase.DISCUSS,
+                    statusMessage = "01/05 Discuss: analyzing goal, constraints & decisions…",
+                    steps = stepListWith(GsdPhase.DISCUSS, GsdAutoRunPhaseStatus.RUNNING, "Inspecting project vault…", _gsdAutoRunState.value.steps)
+                )
+                val (discussedState, discussDetail) = GsdWorkflowEngine.autoPopulateDiscuss(
+                    state = state,
+                    projectGoal = targetProject.goal,
+                    projectDecisions = targetProject.decisions,
+                    recentChatExcerpt = chatExcerpt,
+                    sourceFileNames = sourceNames
+                )
+                state = discussedState.copy(activePhase = GsdPhase.PLAN)
+                syncState(state)
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    steps = stepListWith(GsdPhase.DISCUSS, GsdAutoRunPhaseStatus.DONE, discussDetail, _gsdAutoRunState.value.steps)
+                )
+
+                // --- 02 PLAN ---
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    currentPhase = GsdPhase.PLAN,
+                    statusMessage = "02/05 Plan: organizing milestone & ordered tasks…",
+                    steps = stepListWith(GsdPhase.PLAN, GsdAutoRunPhaseStatus.RUNNING, "Structuring roadmap…", _gsdAutoRunState.value.steps)
+                )
+                val (plannedState, planDetail) = GsdWorkflowEngine.autoEnsurePlan(
+                    state = state,
+                    projectNextSteps = targetProject.nextSteps,
+                    sourceFileNames = sourceNames
+                )
+                state = plannedState.copy(activePhase = GsdPhase.EXECUTE)
+                syncState(state)
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    steps = stepListWith(GsdPhase.PLAN, GsdAutoRunPhaseStatus.DONE, planDetail, _gsdAutoRunState.value.steps)
+                )
+
+                // --- 03 EXECUTE ---
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    currentPhase = GsdPhase.EXECUTE,
+                    statusMessage = if (useLocalModel) {
+                        "03/05 Execute: running local .gguf + Offline RAG…"
+                    } else {
+                        "03/05 Execute: grounding tasks via Offline RAG…"
+                    },
+                    usedLocalModel = useLocalModel,
+                    steps = stepListWith(GsdPhase.EXECUTE, GsdAutoRunPhaseStatus.RUNNING, "Building context packet…", _gsdAutoRunState.value.steps)
+                )
+                val query = buildString {
+                    append(state.objective)
+                    state.activeMilestone?.tasks?.filter { !it.isDone }?.take(3)?.forEach {
+                        append(" ").append(it.title)
+                    }
+                    if (isBlank()) append(state.projectName)
+                }.trim()
+                val chatDocs = buildRagDocumentsForThread(latestThreadId)
+                val fileDocs = textFiles.map { (pf, content) ->
+                    RagSourceDocument(
+                        sourceLabel = "${targetProject.name}/${pf.name}",
+                        sourceKind = RagSourceKind.PROJECT_FILE,
+                        text = content
+                    )
+                }
+                val combinedDocs = (fileDocs + chatDocs).distinctBy { it.sourceLabel }
+                val ragResult = withContext(Dispatchers.Default) {
+                    LocalRagEngine.query(query, combinedDocs)
+                }
+                lastGsdRagResult = ragResult
+                val packet = GsdWorkflowEngine.buildContextPacket(state, ragResult)
+
+                var modelOutput: String? = null
+                val execDetail: String
+                if (useLocalModel) {
+                    val prompt = "Execute a concise engineering review for the active milestone tasks. List concrete next actions, risks, and blockers grounded strictly in the provided context."
+                    val genResult = llamaRuntime.generate(packet.markdownBody, prompt, maxTokens = 384)
+                    modelOutput = genResult.getOrNull()
+                    execDetail = if (!modelOutput.isNullOrBlank()) {
+                        "Local .gguf completed + ${ragResult.hits.size} RAG hit(s)"
+                    } else {
+                        "RAG brief saved (${ragResult.hits.size} hit(s); model returned empty)"
+                    }
+                } else {
+                    execDetail = "Saved execution brief (${ragResult.hits.size} RAG hit(s), ${sourceNames.size} source(s))"
+                }
+
+                val briefMd = GsdWorkflowEngine.buildExecutionBriefMd(
+                    state = state,
+                    ragResult = ragResult,
+                    sourceFileNames = sourceNames,
+                    modelOutput = modelOutput
+                )
+                withContext(Dispatchers.IO) {
+                    ProjectFolderManager.writeGsdFile(
+                        app,
+                        targetProject.name,
+                        GsdWorkflowEngine.FILE_EXECUTION_BRIEF,
+                        briefMd
+                    )
+                }
+
+                // Log real brief / .gguf output into the project's chat thread
+                val targetThreadId = latestThreadId ?: repository.createThread(
+                    title = "${targetProject.name.take(22)} • Auto-GSD",
+                    projectId = targetProject.id
+                )
+                repository.saveChatTurn(
+                    threadId = targetThreadId,
+                    promptRaw = "Auto-GSD Run (${targetProject.name} • ~${packet.estimatedTokens} tok)",
+                    responseRaw = if (!modelOutput.isNullOrBlank()) modelOutput else briefMd,
+                    sourceRef = if (!modelOutput.isNullOrBlank()) "Auto-GSD + llama.cpp + RAG" else "Auto-GSD Offline RAG"
+                )
+
+                state = state.copy(activePhase = GsdPhase.VERIFY)
+                syncState(state)
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    steps = stepListWith(GsdPhase.EXECUTE, GsdAutoRunPhaseStatus.DONE, execDetail, _gsdAutoRunState.value.steps)
+                )
+
+                // --- 04 VERIFY ---
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    currentPhase = GsdPhase.VERIFY,
+                    statusMessage = "04/05 Verify: auditing GSD files, secrets & RAG coverage…",
+                    steps = stepListWith(GsdPhase.VERIFY, GsdAutoRunPhaseStatus.RUNNING, "Running offline audit…", _gsdAutoRunState.value.steps)
+                )
+                val gsdFileNames = listOf(
+                    GsdWorkflowEngine.FILE_STATE,
+                    GsdWorkflowEngine.FILE_ROADMAP,
+                    GsdWorkflowEngine.FILE_PLAN,
+                    GsdWorkflowEngine.FILE_DECISIONS,
+                    GsdWorkflowEngine.FILE_VERIFY
+                )
+                val gsdFilesPresent = withContext(Dispatchers.IO) {
+                    gsdFileNames.count {
+                        ProjectFolderManager.readGsdFile(app, targetProject.name, it).isNotBlank()
+                    }
+                }
+                val secretHits = withContext(Dispatchers.Default) {
+                    textFiles.sumOf { (_, body) -> SensitiveDataMasker.mask(body).maskedCount }
+                }
+                val (verifiedState, verifyDetail) = GsdWorkflowEngine.runOfflineVerificationAudit(
+                    state = state,
+                    gsdFilesPresentCount = gsdFilesPresent,
+                    scannedFileCount = textFiles.size,
+                    unmaskedSecretHits = secretHits,
+                    ragHitCount = ragResult.hits.size
+                )
+                val allPassed = verifiedState.failedVerifyCount == 0 &&
+                    verifiedState.verifyItems.isNotEmpty() &&
+                    verifiedState.verifyItems.all { it.status == com.example.core.GsdVerifyStatus.PASS }
+                state = verifiedState.copy(activePhase = if (verifiedState.failedVerifyCount == 0) GsdPhase.SHIP else GsdPhase.VERIFY)
+                syncState(state)
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    steps = stepListWith(
+                        GsdPhase.VERIFY,
+                        if (verifiedState.failedVerifyCount > 0) GsdAutoRunPhaseStatus.FAILED else GsdAutoRunPhaseStatus.DONE,
+                        verifyDetail,
+                        _gsdAutoRunState.value.steps
+                    )
+                )
+
+                // --- 05 SHIP ---
+                val shipDetail: String
+                if (state.autoShip && allPassed) {
+                    _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                        currentPhase = GsdPhase.SHIP,
+                        statusMessage = "05/05 Ship: archiving verified milestone snapshot…",
+                        steps = stepListWith(GsdPhase.SHIP, GsdAutoRunPhaseStatus.RUNNING, "Saving encrypted snapshot…", _gsdAutoRunState.value.steps)
+                    )
+                    state = archiveGsdMilestoneInternal(state)
+                    shipDetail = "Auto-shipped & archived to encrypted Notes"
+                    _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                        steps = stepListWith(GsdPhase.SHIP, GsdAutoRunPhaseStatus.DONE, shipDetail, _gsdAutoRunState.value.steps)
+                    )
+                } else {
+                    shipDetail = when {
+                        state.failedVerifyCount > 0 -> "Paused: fix ${state.failedVerifyCount} failing check(s)"
+                        !state.autoShip -> "Ready for 1-tap Ship review ($verifyDetail)"
+                        else -> "Pending task/check items ($verifyDetail)"
+                    }
+                    _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                        steps = stepListWith(GsdPhase.SHIP, GsdAutoRunPhaseStatus.SKIPPED, shipDetail, _gsdAutoRunState.value.steps)
+                    )
+                }
+
+                val finalSummary = "Auto-GSD finished for ${targetProject.name}: $planDetail • $execDetail • $verifyDetail • $shipDetail."
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    isRunning = false,
+                    currentPhase = null,
+                    statusMessage = "Auto-GSD completed",
+                    summary = finalSummary,
+                    finishedAt = com.example.core.currentGsdTimestamp()
+                )
+                repository.logActivity("gsd_auto", finalSummary)
+                RavanBackgroundService.completeWork(
+                    context = app,
+                    title = "Auto-GSD Done (${targetProject.name})",
+                    summary = "$verifyDetail • $shipDetail"
+                )
+                notify("Auto-GSD complete for ${targetProject.name} ($verifyDetail).")
+            } catch (_: CancellationException) {
+                RavanBackgroundService.stop(app)
+            } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: "Auto-GSD encountered an error."
+                _gsdAutoRunState.value = _gsdAutoRunState.value.copy(
+                    isRunning = false,
+                    currentPhase = null,
+                    statusMessage = errMsg,
+                    finishedAt = com.example.core.currentGsdTimestamp()
+                )
+                RavanBackgroundService.stop(app)
+                notify(errMsg)
+            } finally {
+                gsdAutoJob = null
+            }
+        }
+    }
+
+    fun refreshGsdRagPacket(silent: Boolean = false) = viewModelScope.launch {
+        val state = _activeGsdState.value ?: return@launch
+        val activeProjThreadId = threads.value.filter { it.projectId == state.projectId }
+            .maxByOrNull { it.updatedAt }?.id
+        val query = buildString {
+            append(state.objective)
+            state.activeMilestone?.tasks?.firstOrNull { !it.isDone }?.let {
+                append(" ").append(it.title)
+            }
+            if (isBlank()) append(state.projectName)
+        }.trim()
+        val docs = buildRagDocumentsForThread(activeProjThreadId)
+        val projectExtraDocs = withContext(Dispatchers.IO) {
+            ProjectFolderManager.listFiles(app, state.projectName)
+                .filter { it.isTextReadable && it.sizeBytes <= 256L * 1024L && it.folderGroup != "GSD State" }
+                .take(12)
+                .mapNotNull { pf ->
+                    val content = ProjectFolderManager.readFileText(app, state.projectName, pf.relativePath)
+                    if (content.isBlank()) null else RagSourceDocument(
+                        sourceLabel = "${state.projectName}/${pf.name}",
+                        sourceKind = RagSourceKind.PROJECT_FILE,
+                        text = content
+                    )
+                }
+        }
+        val combined = (projectExtraDocs + docs).distinctBy { it.sourceLabel }
+        val ragResult = withContext(Dispatchers.Default) {
+            LocalRagEngine.query(query, combined)
+        }
+        lastGsdRagResult = ragResult
+        val latest = _activeGsdState.value ?: return@launch
+        _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(latest, ragResult)
+        if (!silent) {
+            notify("Context packet refreshed (${ragResult.hits.size} RAG hit(s)).")
+        }
+    }
+
+    private suspend fun archiveGsdMilestoneInternal(state: GsdProjectState): GsdProjectState {
+        val summary = GsdWorkflowEngine.buildShipSummary(state)
+        val activeMs = state.activeMilestone
+        val msTitle = activeMs?.title ?: "Milestone"
+
+        repository.saveMemoryNote(
+            title = "GSD Ship: ${state.projectName.take(22)} — ${msTitle.take(28)}",
+            content = summary,
+            category = "gsd_ship"
+        )
+        ProjectFolderManager.saveNoteFile(
+            app,
+            state.projectName,
+            "ship_${state.shippedCount + 1}_${msTitle.take(20)}",
+            summary
+        )
+
+        projects.value.firstOrNull { it.id == state.projectId }?.let { proj ->
+            val updatedBuilt = buildString {
+                if (proj.builtSoFar.isNotBlank()) appendLine(proj.builtSoFar.trim())
+                append("• Shipped $msTitle (${activeMs?.doneCount ?: 0}/${activeMs?.totalCount ?: 0} tasks)")
+            }.trim()
+            val updatedProject = proj.copy(builtSoFar = updatedBuilt)
+            repository.updateProject(updatedProject)
+            ProjectFolderManager.syncProjectDetails(app, updatedProject)
+        }
+
+        val updatedMilestones = state.milestones.map { ms ->
+            if (activeMs != null && ms.id == activeMs.id) ms.copy(isShipped = true) else ms
+        }
+        val nextOpenMs = updatedMilestones.firstOrNull { !it.isShipped }
+        val nextState = state.copy(
+            milestones = updatedMilestones,
+            activeMilestoneId = nextOpenMs?.id.orEmpty(),
+            shippedCount = state.shippedCount + 1,
+            activePhase = if (nextOpenMs != null) GsdPhase.PLAN else GsdPhase.DISCUSS,
+            lastUpdated = com.example.core.currentGsdTimestamp()
+        )
+        if (_activeGsdState.value?.projectId == nextState.projectId) {
+            _activeGsdState.value = nextState
+            _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(nextState, lastGsdRagResult)
+        }
+        _gsdBadges.value = _gsdBadges.value + (nextState.projectId to nextState.badgeLabel)
+        persistGsdState(nextState)
+        _projectFilesVersion.value += 1
+        repository.logActivity("saved", "Archived GSD milestone '$msTitle' for '${state.projectName}'.")
+        return nextState
+    }
+
+    fun shipActiveGsdMilestone() = viewModelScope.launch {
+        val state = _activeGsdState.value ?: return@launch
+        archiveGsdMilestoneInternal(state)
+        notify("Milestone shipped & saved to encrypted Notes.")
+    }
+
+    fun sendGsdPacketToChat(packet: GsdContextPacket) = viewModelScope.launch {
+        val state = _activeGsdState.value ?: return@launch
+        val proj = projects.value.firstOrNull { it.id == state.projectId } ?: return@launch
+        val existingId = threads.value.filter { it.projectId == proj.id }
+            .maxByOrNull { it.updatedAt }?.id
+        val targetThreadId = existingId ?: repository.createThread(
+            title = "${proj.name.take(22)} • GSD ${packet.phase.label}",
+            projectId = proj.id
+        )
+        repository.saveChatTurn(
+            threadId = targetThreadId,
+            promptRaw = "GSD ${packet.phase.label} Context Packet (~${packet.estimatedTokens} tok)",
+            responseRaw = packet.markdownBody,
+            sourceRef = "GSD Core (${packet.phase.label} • ${packet.ragHitCount} RAG)"
+        )
+        closeProjectGsd()
+        _activeThreadId.value = targetThreadId
+        _navigateRequestRoute.value = "chats"
+        _projectFilesVersion.value += 1
+        notify("Seeded fresh GSD context packet in project chat.")
+    }
+
+    fun runGsdPacketWithLocalModel(packet: GsdContextPacket) = viewModelScope.launch {
+        val state = _activeGsdState.value ?: return@launch
+        if (!llamaRuntime.isNativeRuntimeAvailable || !llamaRuntime.isModelLoaded.value) {
+            notify("Load a .gguf model in Local Models first — or use To Chat for offline RAG.")
+            return@launch
+        }
+        _isRunningGsdModel.value = true
+        RavanBackgroundService.startWork(
+            context = app,
+            title = "RAVAN Local Model Running",
+            detail = "Processing GSD ${packet.phase.label} for ${state.projectName} (keeps running with screen off).",
+            keepAwake = true
+        )
+        try {
+            val prompt = "Review this ${packet.phase.label} state and give clear next step recommendations grounded strictly in the provided context."
+            val result = llamaRuntime.generate(packet.markdownBody, prompt, maxTokens = 384)
+            result.onSuccess { answer ->
+                val proj = projects.value.firstOrNull { it.id == state.projectId } ?: return@onSuccess
+                val threadId = threads.value.filter { it.projectId == proj.id }
+                    .maxByOrNull { it.updatedAt }?.id ?: repository.createThread(
+                    title = "${proj.name.take(22)} • GSD",
+                    projectId = proj.id
+                )
+                repository.saveChatTurn(
+                    threadId = threadId,
+                    promptRaw = "GSD ${packet.phase.label} Review (${state.projectName})",
+                    responseRaw = answer,
+                    sourceRef = "llama.cpp + GSD Core"
+                )
+                RavanBackgroundService.completeWork(
+                    context = app,
+                    title = "GSD Review Complete (${state.projectName})",
+                    summary = "Local .gguf finished ${packet.phase.label} review and saved it in your project chat."
+                )
+                closeProjectGsd()
+                _activeThreadId.value = threadId
+                _navigateRequestRoute.value = "chats"
+                notify("Local .gguf review saved to project chat.")
+            }.onFailure { err ->
+                RavanBackgroundService.stop(app)
+                notify(err.localizedMessage ?: "Local .gguf execution failed.")
+            }
+        } finally {
+            _isRunningGsdModel.value = false
+        }
     }
 
     suspend fun exportBackup(passphrase: String): Result<String> = repository.exportEncryptedBackup(passphrase)
@@ -1843,6 +2604,7 @@ class RavanViewModel(
         super.onCleared()
         silenceJob?.cancel()
         chatJob?.cancel()
+        llamaRuntime.unload()
         speechManager.release()
     }
 

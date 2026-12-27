@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -84,6 +85,7 @@ import com.example.data.MemoryNoteEntity
 import com.example.data.RavanRepository
 import com.example.data.TaskResponsibilityEntity
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanLazyVerticalScrollbar
 import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanAmberBg
 import com.example.ui.theme.RavanBgDeep
@@ -271,9 +273,12 @@ fun TasksScreen(
                 status = status
             )
 
+            val tasksListState = rememberLazyListState()
             LazyColumn(
+                state = tasksListState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .ravanLazyVerticalScrollbar(tasksListState)
                     .padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -642,6 +647,17 @@ fun TasksScreen(
                                                 }
                                             }
                                             item {
+                                                Button(
+                                                    onClick = { launchFullHandoff(TargetExternalApp.CLAUDE) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = RavanAmber),
+                                                    modifier = Modifier.testTag("full_output_claude_button")
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp), tint = RavanBgDeep)
+                                                    Spacer(modifier = Modifier.size(4.dp))
+                                                    Text("Full → Claude", color = RavanBgDeep, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            item {
                                                 OutlinedButton(onClick = { launchFullHandoff(TargetExternalApp.ANY_APP) }) {
                                                     Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp), tint = RavanTextPrimary)
                                                     Spacer(modifier = Modifier.size(4.dp))
@@ -697,12 +713,14 @@ fun TasksScreen(
                             },
                             onSendToGemini = { launchExternalHandoff(step, TargetExternalApp.GEMINI) },
                             onSendToChatGpt = { launchExternalHandoff(step, TargetExternalApp.CHATGPT) },
+                            onSendToClaude = { launchExternalHandoff(step, TargetExternalApp.CLAUDE) },
                             onShareAny = { launchExternalHandoff(step, TargetExternalApp.ANY_APP) },
                             onPasteResult = { pasteTargetStep = step },
                             onChooseSuggestion = { choice ->
                                 when {
                                     choice.contains("Gemini", true) -> launchExternalHandoff(step, TargetExternalApp.GEMINI)
                                     choice.contains("ChatGPT", true) -> launchExternalHandoff(step, TargetExternalApp.CHATGPT)
+                                    choice.contains("Claude", true) -> launchExternalHandoff(step, TargetExternalApp.CLAUDE)
                                     choice.contains("Approve", true) || choice.contains("accept", true) || choice.contains("Mark done", true) ->
                                         onResolveStep(step.index, StepStatus.DONE, "Approved & completed via user choice: $choice")
                                     choice.contains("Skip", true) ->
@@ -984,6 +1002,7 @@ private fun AutomationStepCard(
     onCopyPrompt: () -> Unit,
     onSendToGemini: () -> Unit,
     onSendToChatGpt: () -> Unit,
+    onSendToClaude: () -> Unit,
     onShareAny: () -> Unit,
     onPasteResult: () -> Unit,
     onChooseSuggestion: (String) -> Unit,
@@ -1093,6 +1112,13 @@ private fun AutomationStepCard(
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp), tint = RavanBlueSoft)
                             Spacer(modifier = Modifier.size(4.dp))
                             Text("ChatGPT", color = RavanBlueSoft)
+                        }
+                    }
+                    item {
+                        OutlinedButton(onClick = onSendToClaude) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp), tint = RavanAmber)
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text("Claude", color = RavanAmber)
                         }
                     }
                     item {

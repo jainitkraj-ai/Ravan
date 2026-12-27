@@ -8,6 +8,10 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val enableLlamaNative =
+  file("src/main/cpp/llama.cpp/CMakeLists.txt").exists() &&
+    (project.findProperty("enableLlamaCpp")?.toString()?.lowercase() != "false")
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -20,6 +24,29 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    if (enableLlamaNative) {
+      ndk {
+        abiFilters += "arm64-v8a"
+      }
+      externalNativeBuild {
+        cmake {
+          cppFlags += listOf("-std=c++17", "-O3", "-fvisibility=hidden")
+          arguments += listOf(
+            "-DANDROID_STL=c++_shared",
+            "-DGGML_NATIVE=OFF",
+            "-DGGML_OPENMP=OFF",
+            "-DGGML_LLAMAFILE=OFF",
+            "-DLLAMA_BUILD_TESTS=OFF",
+            "-DLLAMA_BUILD_EXAMPLES=OFF",
+            "-DLLAMA_BUILD_SERVER=OFF",
+            "-DLLAMA_BUILD_TOOLS=OFF",
+            "-DLLAMA_CURL=OFF",
+            "-DBUILD_SHARED_LIBS=OFF"
+          )
+        }
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -67,6 +94,13 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  if (enableLlamaNative) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+      }
+    }
   }
 }
 

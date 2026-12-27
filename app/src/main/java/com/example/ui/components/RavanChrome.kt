@@ -43,8 +43,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
@@ -52,12 +54,14 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -306,11 +310,13 @@ fun RavanSidebarContent(
     onNavigate: (RavanDestination) -> Unit,
     onProfileClick: () -> Unit,
     onLockClick: () -> Unit,
+    onSearchClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var renamingThread by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var expandedProjectIds by remember { mutableStateOf(setOf<Long>()) }
+    var pinnedOnlyFilter by remember { mutableStateOf(false) }
 
     if (renamingThread != null) {
         val target = renamingThread!!
@@ -371,63 +377,73 @@ fun RavanSidebarContent(
             }
         )
     }
+    val moreDests = remember {
+        listOf(
+            RavanDestination.LIVE,
+            RavanDestination.LOCAL_MODELS,
+            RavanDestination.ABOUT
+        )
+    }
+    var showMoreNav by remember(currentDestination) {
+        mutableStateOf(currentDestination in moreDests)
+    }
+    var showAllChats by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .width(276.dp)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF060E20), Color(0xFF040914))
-                )
-            )
+            .width(284.dp)
+            .background(Color(0xFF070D1A))
             .border(
                 width = 1.dp,
-                color = RavanBorderSubtle.copy(alpha = 0.7f)
+                color = RavanBorderSubtle.copy(alpha = 0.45f)
             )
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 14.dp, vertical = 16.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
-        // Brand Header (Logo + RAVAN + PERSONAL INTELLIGENCE)
+        // Clean Top Header (logo + RAVAN wordmark + Search icon)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(start = 6.dp, end = 0.dp, top = 2.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             RavanAsyncDrawable(
                 resId = R.drawable.ravan_icon_fg_1798264144588,
                 contentDescription = "RAVAN logo",
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, RavanBorderGlow.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
             )
-            Column {
-                Text(
-                    text = "RAVAN",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
-                    ),
-                    color = RavanCyan
-                )
-                Text(
-                    text = stringResource(R.string.brand_subtitle),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                    color = RavanTextSecondary
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "RAVAN",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.2.sp
+                ),
+                color = RavanTextPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onSearchClick,
+                modifier = Modifier.testTag("sidebar_search_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search vault and chats",
+                    tint = RavanTextSecondary,
+                    modifier = Modifier.size(21.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Pinned Primary Action: New Chat (always visible at top of sidebar)
+        // Primary Pill CTA: New chat (reference-inspired clean pill)
         Surface(
-            color = RavanBlue.copy(alpha = 0.20f),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
+            color = RavanSurfaceElevated.copy(alpha = 0.92f),
+            shape = CircleShape,
+            border = BorderStroke(1.dp, RavanBorderSubtle.copy(alpha = 0.65f)),
             onClick = onNewChat,
             modifier = Modifier
                 .fillMaxWidth()
@@ -435,44 +451,33 @@ fun RavanSidebarContent(
                 .testTag("sidebar_new_chat_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Add,
+                    imageVector = Icons.Rounded.EditNote,
                     contentDescription = "New chat",
                     tint = RavanCyan,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(21.dp)
                 )
                 Text(
-                    text = "New Chat",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    text = "New chat",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = RavanTextPrimary
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        var showAllChats by remember { mutableStateOf(false) }
-
-        val workspaceDests = remember {
+        val primaryDests = remember {
             listOf(
                 RavanDestination.HOME,
-                RavanDestination.LIVE,
-                RavanDestination.PROJECTS,
                 RavanDestination.MEMORY,
-                RavanDestination.TASKS
-            )
-        }
-        val toolAndSystemDests = remember {
-            listOf(
-                RavanDestination.TOOLS,
-                RavanDestination.ANALYSIS_STUDIO,
-                RavanDestination.LOCAL_MODELS,
-                RavanDestination.SETTINGS,
-                RavanDestination.ABOUT
+                RavanDestination.TASKS,
+                RavanDestination.PROJECTS,
+                RavanDestination.TOOLS
             )
         }
 
@@ -495,15 +500,75 @@ fun RavanSidebarContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(sidebarScrollState)
-                    .padding(end = if (sidebarCanScroll) 14.dp else 0.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .padding(end = if (sidebarCanScroll) 12.dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                // 1. CHATS SECTION (general chats only — pinned first; project chats live inside folders below)
+                // 1. Primary Destinations (clean single-line rhythm)
+                primaryDests.forEach { dest ->
+                    SidebarNavItem(
+                        dest = dest,
+                        selected = currentDestination == dest,
+                        badgeCount = if (dest == RavanDestination.PROJECTS) pendingProposalCount else 0,
+                        onClick = { onNavigate(dest) }
+                    )
+                }
+
+                // Collapsible "More" row (Live, Analysis Lab, Local Models, About)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .clickable { showMoreNav = !showMoreNav }
+                        .padding(horizontal = 14.dp)
+                        .testTag("sidebar_more_toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = null,
+                        tint = RavanTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "More",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = RavanTextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (showMoreNav) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showMoreNav) "Collapse more items" else "Expand more items",
+                        tint = RavanTextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                AnimatedVisibility(visible = showMoreNav) {
+                    Column(
+                        modifier = Modifier.padding(start = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        moreDests.forEach { dest ->
+                            SidebarNavItem(
+                                dest = dest,
+                                selected = currentDestination == dest,
+                                badgeCount = 0,
+                                onClick = { onNavigate(dest) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Data grouping for projects & chats
                 val validProjectIds = remember(projects) { projects.map { it.id }.toSet() }
                 val pinnedIds = settings.pinnedThreadIds
-                val generalThreads = remember(threads, validProjectIds, pinnedIds) {
+                val generalThreads = remember(threads, validProjectIds, pinnedIds, pinnedOnlyFilter) {
                     threads
                         .filter { it.projectId == null || it.projectId !in validProjectIds }
+                        .filter { !pinnedOnlyFilter || it.id in pinnedIds }
                         .sortedWith(
                             compareByDescending<ChatThreadEntity> { it.id in pinnedIds }
                                 .thenByDescending { it.updatedAt }
@@ -521,54 +586,36 @@ fun RavanSidebarContent(
                         }
                 }
 
-                SidebarSectionHeader(text = "CHATS (${generalThreads.size})")
+                // 2. Projects section (Notebooks-style clean list)
+                SidebarSectionHeader(text = "Projects")
 
-                if (generalThreads.isEmpty()) {
-                    Text(
-                        text = "No chats yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RavanTextMuted,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .clickable { onNavigate(RavanDestination.PROJECTS) }
+                        .padding(horizontal = 14.dp)
+                        .testTag("sidebar_new_project_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "New project",
+                        tint = RavanTextSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
-                } else {
-                val visibleThreads = if (showAllChats) generalThreads else generalThreads.take(8)
-                visibleThreads.forEach { thread ->
-                    val isActiveChat = currentDestination == RavanDestination.CHATS && activeThreadId == thread.id
-                    SidebarThreadRow(
-                        thread = thread,
-                        isActive = isActiveChat,
-                        isPinned = thread.id in pinnedIds,
-                        onSelect = { onSelectThread(thread.id) },
-                        onTogglePin = { onTogglePinThread(thread.id) },
-                        onRename = {
-                            renameInput = thread.title
-                            renamingThread = thread
-                        },
-                        onDownload = { onDownloadThread(thread) },
-                        onDelete = { onDeleteThread(thread.id) }
+                    Text(
+                        text = "New project",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RavanTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (generalThreads.size > 8) {
-                    Text(
-                        text = if (showAllChats) "Show fewer chats" else "Show all ${generalThreads.size} chats",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = RavanCyan,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showAllChats = !showAllChats }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .testTag("sidebar_toggle_all_chats")
-                    )
-                }
-            }
 
-            // 1b. PROJECT FOLDERS SECTION (folder chats stay grouped inside their folder)
-            if (projects.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                SidebarSectionHeader(text = "FOLDERS (${projects.size})")
-
-                projects.forEach { project ->
+                projects.take(5).forEach { project ->
                     val folderChats = threadsByProject[project.id].orEmpty()
                     val isExpanded = project.id in expandedProjectIds
                     val containsActive = currentDestination == RavanDestination.CHATS &&
@@ -578,18 +625,13 @@ fun RavanSidebarContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(CircleShape)
                             .background(
                                 when {
-                                    isExpanded -> RavanSurfaceElevated.copy(alpha = 0.85f)
-                                    containsActive -> RavanSurfaceHigh.copy(alpha = 0.65f)
+                                    isExpanded -> RavanSurfaceElevated.copy(alpha = 0.72f)
+                                    containsActive -> RavanSurfaceHigh.copy(alpha = 0.55f)
                                     else -> Color.Transparent
                                 }
-                            )
-                            .border(
-                                width = if (containsActive && !isExpanded) 1.dp else 0.dp,
-                                color = if (containsActive && !isExpanded) RavanCyan.copy(alpha = 0.45f) else Color.Transparent,
-                                shape = RoundedCornerShape(10.dp)
                             )
                             .clickable {
                                 expandedProjectIds = if (isExpanded) {
@@ -598,21 +640,21 @@ fun RavanSidebarContent(
                                     expandedProjectIds + project.id
                                 }
                             }
-                            .padding(horizontal = 10.dp)
+                            .padding(horizontal = 14.dp)
                             .testTag("sidebar_folder_${project.id}"),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
                             imageVector = if (isExpanded) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
                             contentDescription = if (isExpanded) "Collapse folder ${project.name}" else "Expand folder ${project.name}",
-                            tint = if (isExpanded || containsActive) RavanCyan else RavanAmber.copy(alpha = 0.9f),
-                            modifier = Modifier.size(18.dp)
+                            tint = if (isExpanded || containsActive) RavanCyan else RavanTextSecondary,
+                            modifier = Modifier.size(19.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = project.name,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (isExpanded || containsActive) FontWeight.SemiBold else FontWeight.Medium
+                                fontWeight = if (isExpanded || containsActive) FontWeight.SemiBold else FontWeight.Normal
                             ),
                             color = if (isExpanded || containsActive) RavanTextPrimary else RavanTextSecondary,
                             maxLines = 1,
@@ -622,56 +664,43 @@ fun RavanSidebarContent(
                         if (containsActive && !isExpanded) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(RavanCyan)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(RavanSurfaceHigh)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
+                        if (folderChats.isNotEmpty()) {
                             Text(
                                 text = folderChats.size.toString(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = RavanTextSecondary
+                                color = RavanTextMuted
                             )
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = RavanTextMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
                     }
 
                     AnimatedVisibility(visible = isExpanded) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, top = 2.dp, bottom = 4.dp)
+                                .padding(start = 18.dp, top = 2.dp, bottom = 4.dp)
                                 .border(
                                     width = 1.dp,
-                                    color = RavanCyan.copy(alpha = 0.25f),
-                                    shape = RoundedCornerShape(10.dp)
+                                    color = RavanBorderSubtle.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(12.dp)
                                 )
                                 .background(
-                                    color = RavanBgNavy.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(10.dp)
+                                    color = RavanBgNavy.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(12.dp)
                                 )
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
                             if (folderChats.isEmpty()) {
                                 Text(
-                                    text = "No chats in this folder yet.",
+                                    text = "No chats yet.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = RavanTextMuted,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             } else {
                                 folderChats.forEach { thread ->
@@ -697,10 +726,10 @@ fun RavanSidebarContent(
                                     .height(48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { onNewChatInProject(project) }
-                                    .padding(horizontal = 8.dp)
+                                    .padding(horizontal = 10.dp)
                                     .testTag("sidebar_new_chat_project_${project.id}"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
@@ -719,39 +748,105 @@ fun RavanSidebarContent(
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(
-                color = RavanBorderSubtle.copy(alpha = 0.5f),
-                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
-            )
+                if (projects.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onNavigate(RavanDestination.PROJECTS) }
+                            .padding(horizontal = 14.dp)
+                            .testTag("sidebar_all_projects_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = null,
+                            tint = RavanTextMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Text(
+                            text = if (projects.size > 5) "All projects (${projects.size})" else "All projects",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RavanTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
-            // 2. WORKSPACE SECTION
-            SidebarSectionHeader(text = "WORKSPACE")
-            workspaceDests.forEach { dest ->
-                SidebarNavItem(
-                    dest = dest,
-                    selected = currentDestination == dest,
-                    badgeCount = if (dest == RavanDestination.PROJECTS) pendingProposalCount else 0,
-                    onClick = { onNavigate(dest) }
-                )
-            }
+                Spacer(modifier = Modifier.height(14.dp))
 
-            HorizontalDivider(
-                color = RavanBorderSubtle.copy(alpha = 0.5f),
-                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
-            )
+                // 3. All Chats section (reference-inspired clean header + filter button)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (pinnedOnlyFilter) "Pinned" else "All chats",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = RavanTextMuted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { pinnedOnlyFilter = !pinnedOnlyFilter },
+                        modifier = Modifier.testTag("sidebar_filter_pinned_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FilterList,
+                            contentDescription = if (pinnedOnlyFilter) "Show all chats" else "Filter pinned chats",
+                            tint = if (pinnedOnlyFilter) RavanCyan else RavanTextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
 
-            // 3. TOOLS & SYSTEM SECTION
-            SidebarSectionHeader(text = "TOOLS & SYSTEM")
-            toolAndSystemDests.forEach { dest ->
-                SidebarNavItem(
-                    dest = dest,
-                    selected = currentDestination == dest,
-                    badgeCount = 0,
-                    onClick = { onNavigate(dest) }
-                )
-            }
+                if (generalThreads.isEmpty()) {
+                    Text(
+                        text = if (pinnedOnlyFilter) "No pinned chats yet." else "No chats yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RavanTextMuted,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                } else {
+                    val visibleThreads = if (showAllChats) generalThreads else generalThreads.take(8)
+                    visibleThreads.forEach { thread ->
+                        val isActiveChat = currentDestination == RavanDestination.CHATS && activeThreadId == thread.id
+                        SidebarThreadRow(
+                            thread = thread,
+                            isActive = isActiveChat,
+                            isPinned = thread.id in pinnedIds,
+                            onSelect = { onSelectThread(thread.id) },
+                            onTogglePin = { onTogglePinThread(thread.id) },
+                            onRename = {
+                                renameInput = thread.title
+                                renamingThread = thread
+                            },
+                            onDownload = { onDownloadThread(thread) },
+                            onDelete = { onDeleteThread(thread.id) }
+                        )
+                    }
+                    if (generalThreads.size > 8) {
+                        Text(
+                            text = if (showAllChats) "Show fewer" else "Show all ${generalThreads.size} chats",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RavanCyan,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .clickable { showAllChats = !showAllChats }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("sidebar_toggle_all_chats")
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
             // Visible interactive vertical scrollbar for sidebar
@@ -808,141 +903,94 @@ fun RavanSidebarContent(
                             .fillMaxHeight()
                             .width(3.dp)
                             .clip(RoundedCornerShape(50.dp))
-                            .background(RavanBorderSubtle.copy(alpha = 0.55f))
+                            .background(RavanBorderSubtle.copy(alpha = 0.45f))
                     )
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(0, offsetYPx.roundToInt()) }
-                            .width(5.dp)
+                            .width(4.dp)
                             .height(thumbDp)
                             .clip(RoundedCornerShape(50.dp))
-                            .background(RavanCyan.copy(alpha = 0.85f))
+                            .background(RavanCyan.copy(alpha = 0.8f))
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(
+            color = RavanBorderSubtle.copy(alpha = 0.4f),
+            modifier = Modifier.padding(top = 6.dp, bottom = 6.dp, start = 6.dp, end = 6.dp)
+        )
 
-        // Footer User Profile Card (PDF page 16 style!)
-        Surface(
-            color = RavanSurface.copy(alpha = 0.9f),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, RavanBorderSubtle),
-            modifier = Modifier.fillMaxWidth()
+        // Clean compact Footer Row (avatar + name/status + optional lock + settings gear)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { onProfileClick() }
+                .padding(start = 6.dp, end = 0.dp, top = 4.dp, bottom = 4.dp)
+                .testTag("profile_settings_button"),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            RavanAsyncDrawable(
+                resId = R.drawable.img_user_avatar_1798264147939,
+                contentDescription = "User profile avatar",
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, RavanCyan.copy(alpha = 0.45f), CircleShape)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = settings.userName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = RavanTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    RavanAsyncDrawable(
-                        resId = R.drawable.img_user_avatar_1798264147939,
-                        contentDescription = "User profile avatar",
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .border(1.5.dp, RavanBlue.copy(alpha = 0.8f), CircleShape)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = settings.userName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = RavanTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.WorkspacePremium,
-                                contentDescription = null,
-                                tint = RavanAmber,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = settings.userSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RavanTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (settings.fingerprintLockEnabled) {
-                        IconButton(
-                            onClick = onLockClick,
-                            modifier = Modifier.testTag("lock_app_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Lock RAVAN with fingerprint",
-                                tint = RavanCyan,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(RavanSurfaceElevated)
-                        .clickable { onProfileClick() }
-                        .padding(horizontal = 12.dp)
-                        .testTag("profile_settings_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Profile Settings",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = RavanBlueSoft
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = RavanBlueSoft,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF061522))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(if (settings.onlineModeEnabled) RavanBlueSoft else RavanGreen)
                     )
-                    Column {
-                        Text(
-                            text = if (settings.onlineModeEnabled) "Online Mode" else "Offline Mode",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RavanTextPrimary
-                        )
-                        Text(
-                            text = if (settings.onlineModeEnabled) "Needs internet" else "Works without internet",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                            color = RavanTextMuted
-                        )
-                    }
+                    Text(
+                        text = if (settings.onlineModeEnabled) "Online" else "Offline Vault",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RavanTextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
+            if (settings.fingerprintLockEnabled) {
+                IconButton(
+                    onClick = onLockClick,
+                    modifier = Modifier.testTag("lock_app_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Lock RAVAN with fingerprint",
+                        tint = RavanCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onProfileClick,
+                modifier = Modifier.testTag("sidebar_settings_gear_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Open settings",
+                    tint = RavanTextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -952,12 +1000,11 @@ fun RavanSidebarContent(
 private fun SidebarSectionHeader(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 1.sp
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = FontWeight.Medium
         ),
         color = RavanTextMuted,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
     )
 }
 
@@ -978,29 +1025,22 @@ private fun SidebarThreadRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isActive) RavanSurfaceHigh else Color.Transparent)
-            .border(
-                width = if (isActive) 1.dp else 0.dp,
-                color = if (isActive) RavanCyan.copy(alpha = 0.55f) else Color.Transparent,
-                shape = RoundedCornerShape(10.dp)
-            )
+            .clip(CircleShape)
+            .background(if (isActive) RavanSurfaceElevated else Color.Transparent)
             .clickable { onSelect() }
-            .padding(start = 10.dp, end = 0.dp)
+            .padding(start = 14.dp, end = 0.dp)
             .testTag("sidebar_thread_${thread.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Rounded.ChatBubbleOutline,
-            contentDescription = if (isPinned) "Pinned chat" else "Chat",
-            tint = when {
-                isPinned -> RavanCyan
-                isActive -> RavanCyan
-                else -> RavanTextMuted
-            },
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
+        if (isPinned) {
+            Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = "Pinned chat",
+                tint = RavanCyan,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
         Text(
             text = thread.title,
             style = MaterialTheme.typography.bodyMedium.copy(
@@ -1110,35 +1150,30 @@ private fun SidebarNavItem(
     badgeCount: Int,
     onClick: () -> Unit
 ) {
-    val bgBrush = if (selected) {
-        Brush.horizontalGradient(listOf(Color(0xFF1D4ED8), Color(0xFF0EA5E9)))
-    } else {
-        Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgBrush)
+            .clip(CircleShape)
+            .background(if (selected) RavanBlue.copy(alpha = 0.22f) else Color.Transparent)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 14.dp)
             .testTag("nav_${dest.route}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Icon(
             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
             contentDescription = null,
-            tint = if (selected) Color.White else RavanTextSecondary,
+            tint = if (selected) RavanCyan else RavanTextSecondary,
             modifier = Modifier.size(20.dp)
         )
         Text(
             text = dest.label,
-            style = MaterialTheme.typography.titleMedium.copy(
+            style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = if (selected) Color.White else RavanTextSecondary,
+            color = if (selected) RavanTextPrimary else RavanTextSecondary,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1350,11 +1385,13 @@ fun FloatingAssistantPanelOverlay(
                     }
 
                     // Middle scrollable area so taller panels stay clean & private
+                    val overlayScroll = rememberScrollState()
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .ravanVerticalScrollbar(overlayScroll)
+                            .verticalScroll(overlayScroll),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(

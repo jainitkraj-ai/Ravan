@@ -54,10 +54,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.core.RavanStatus
+import com.example.data.MemoryNoteEntity
+import com.example.data.ProjectEntity
 import com.example.data.RavanSettingsState
+import com.example.data.TaskResponsibilityEntity
 import com.example.ui.components.FirebaseRequiredNoticeBanner
 import com.example.ui.components.RavanTopBar
 import com.example.ui.components.SpatialEngineInspectorCard
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
@@ -87,6 +91,10 @@ fun ToolsScreen(
     onSetTheftMode: (Boolean, String?) -> Unit,
     onExportBackup: suspend (String) -> Result<String>,
     onImportBackup: suspend (String, String) -> Result<Int>,
+    projects: List<ProjectEntity> = emptyList(),
+    notes: List<MemoryNoteEntity> = emptyList(),
+    tasks: List<TaskResponsibilityEntity> = emptyList(),
+    onSaveDiagramNote: (title: String, body: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -138,17 +146,24 @@ fun ToolsScreen(
             status = status
         )
 
+        val toolsScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(toolsScroll)
+                .verticalScroll(toolsScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. On-demand 3D/AR Spatial Lab (Requirement 11)
-            SpatialEngineInspectorCard()
+            // 1. Real Interactive 3D Diagram Studio
+            SpatialEngineInspectorCard(
+                projects = projects,
+                notes = notes,
+                tasks = tasks,
+                onSaveDiagramNote = onSaveDiagramNote
+            )
 
             // 2. Wake Phrase Trainer (Master Rule C)
             Surface(

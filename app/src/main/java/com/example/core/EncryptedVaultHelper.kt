@@ -53,8 +53,8 @@ object EncryptedVaultHelper {
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
             "ENC1:" + Base64.encodeToString(combined, Base64.NO_WRAP)
-        } catch (_: Exception) {
-            plainText
+        } catch (e: Exception) {
+            throw IllegalStateException("Vault encryption failed", e)
         }
     }
 

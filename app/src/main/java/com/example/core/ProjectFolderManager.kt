@@ -54,6 +54,7 @@ object ProjectFolderManager {
         if (!projDir.exists()) projDir.mkdirs()
         File(projDir, "notes").apply { if (!exists()) mkdirs() }
         File(projDir, "chats").apply { if (!exists()) mkdirs() }
+        File(projDir, "gsd").apply { if (!exists()) mkdirs() }
         return projDir
     }
 
@@ -195,16 +196,48 @@ object ProjectFolderManager {
         }
 
         projDir.listFiles()?.forEach { collect(it, "Details") }
+        File(projDir, "gsd").listFiles()?.forEach { collect(it, "GSD State") }
         File(projDir, "notes").listFiles()?.forEach { collect(it, "Notes & Files") }
         File(projDir, "chats").listFiles()?.forEach { collect(it, "Project Chats") }
 
         return result.sortedWith(compareBy<ProjectFolderFile> {
             when (it.folderGroup) {
                 "Details" -> 0
-                "Notes & Files" -> 1
-                else -> 2
+                "GSD State" -> 1
+                "Notes & Files" -> 2
+                else -> 3
             }
         }.thenByDescending { it.lastModified })
+    }
+
+    fun writeGsdFile(
+        context: Context,
+        projectName: String,
+        fileName: String,
+        content: String
+    ): Result<File> = runCatching {
+        val dir = ensureProjectFolder(context, projectName)
+        val gsdDir = File(dir, "gsd").apply { if (!exists()) mkdirs() }
+        val safeName = fileName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val file = File(gsdDir, safeName)
+        file.writeText(SensitiveDataMasker.mask(content).sanitizedText)
+        file
+    }
+
+    fun readGsdFile(
+        context: Context,
+        projectName: String,
+        fileName: String
+    ): String {
+        val dir = ensureProjectFolder(context, projectName)
+        val file = File(File(dir, "gsd"), fileName)
+        if (!file.isFile) return ""
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+    }
+
+    fun hasGsdState(context: Context, projectName: String): Boolean {
+        val dir = File(File(rootDir(context), folderSlug(projectName)), "gsd")
+        return File(dir, GsdWorkflowEngine.FILE_STATE).isFile
     }
 
     fun readFileText(context: Context, projectName: String, relativePath: String): String {

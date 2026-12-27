@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -55,6 +56,7 @@ import com.example.data.MemoryNoteEntity
 import com.example.data.RavanRepository
 import com.example.data.RavanSettingsState
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanLazyVerticalScrollbar
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBorderSubtle
@@ -193,9 +195,12 @@ fun MemoryScreen(
                 notes.map { it to repository.decryptNoteContent(it) }
             }
 
+            val memoryListState = rememberLazyListState()
             LazyColumn(
+                state = memoryListState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .ravanLazyVerticalScrollbar(memoryListState)
                     .padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

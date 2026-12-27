@@ -73,6 +73,7 @@ import com.example.screen.RavanScreenShareService
 import com.example.screen.ScreenShareStateHolder
 import com.example.ui.components.FirebaseRequiredNoticeBanner
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBlueSoft
@@ -162,12 +163,14 @@ fun LiveViewScreen(
             status = if (shareState.isSharing) RavanStatus.SEEING_SCREEN else status
         )
 
+        val liveViewScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .ravanVerticalScrollbar(liveViewScroll)
+                .verticalScroll(liveViewScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

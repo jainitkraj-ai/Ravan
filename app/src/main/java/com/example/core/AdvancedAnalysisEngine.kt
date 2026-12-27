@@ -639,6 +639,207 @@ object AdvancedAnalysisEngine {
             ((l.contains("analyz") || l.contains("analys")) && l.contains("summar"))
     }
 
+    /**
+     * Detects when the user asks RAVAN to analyze/analyse text, JSON, CSV/data,
+     * logs, diffs, or their encrypted vault directly inside chat.
+     */
+    fun isAnalysisCommand(prompt: String): Boolean {
+        val l = prompt.trim().lowercase()
+        if (l.isBlank()) return false
+        val triggers = listOf(
+            "analyze ", "analyse ", "analyze:", "analyse:", "analyze\n", "analyse\n",
+            "please analyze", "please analyse", "can you analyze", "can you analyse",
+            "validate json", "check json", "inspect json", "triage log", "analyze log",
+            "analyse log", "csv stats", "data stats", "find outliers", "knowledge graph",
+            "vault graph", "diff these", "compare these"
+        )
+        return triggers.any { l.contains(it) } || l == "analyze" || l == "analyse"
+    }
+
+    /**
+     * Automatically selects the right deterministic offline analyzer (JSON, logs, diff,
+     * CSV/numbers, vault graph, conversation, or general text summary) right inside chat.
+     */
+    fun runSmartAnalysis(
+        prompt: String,
+        attachedText: String,
+        chatTranscript: String,
+        vaultNodes: List<KnowledgeNode>
+    ): Pair<String, String> {
+        val lowerPrompt = prompt.lowercase()
+        val trimmedPrompt = prompt.trim()
+        // Strip leading directive line like "Analyze this JSON:" if body follows on next lines
+        val lines = trimmedPrompt.lines()
+        val directiveOnly = if (lines.size > 1) lines.drop(1).joinToString("\n").trim() else ""
+        val afterColon = trimmedPrompt.substringAfter(':', "").trim()
+        val inlineBody = when {
+            attachedText.isNotBlank() -> attachedText.trim()
+            directiveOnly.length >= 12 -> directiveOnly
+            afterColon.length >= 12 && (afterColon.startsWith("{") || afterColon.startsWith("[") || afterColon.contains(",") || afterColon.contains(" ")) -> afterColon
+            else -> ""
+        }
+
+        val wantsGraph = lowerPrompt.contains("graph") ||
+            ((lowerPrompt.contains("vault") || lowerPrompt.contains("notes") || lowerPrompt.contains("projects")) && inlineBody.isBlank())
+        if (wantsGraph) {
+            if (vaultNodes.isEmpty()) {
+                return "Vault Analysis (Offline)" to "Your vault has no items yet to analyze. Save a note, project, or task first and ask me to analyze your vault again."
+            }
+            val graph = buildKnowledgeGraph(vaultNodes)
+            val text = buildString {
+                append("VAULT GRAPH ANALYSIS (${graph.nodes.size} items • ${graph.edges.size} links • ${graph.latencyMs}ms)\n")
+                if (graph.topClusters.isNotEmpty()) {
+                    append("\nTOP THEMES\n")
+                    graph.topClusters.take(6).forEach { (term, count) ->
+                        append("• $term ($count items)\n")
+                    }
+                }
+                if (graph.edges.isNotEmpty()) {
+                    append("\nSTRONGEST CONNECTIONS\n")
+                    val byId = graph.nodes.associateBy { it.id }
+                    graph.edges.take(6).forEach { e ->
+                        val from = byId[e.fromId]?.label ?: e.fromId
+                        val to = byId[e.toId]?.label ?: e.toId
+                        append("• $from ↔ $to (${e.sharedTerms.take(3).joinToString(", ")})\n")
+                    }
+                }
+                if (graph.potentialConflicts.isNotEmpty()) {
+                    append("\nITEMS TO REVIEW\n")
+                    graph.potentialConflicts.take(5).forEach { append("• $it\n") }
+                }
+            }.trim()
+            return "Vault Graph Analysis (Offline)" to text
+        }
+
+        // Diff detection: compare A and B separated by --- or ===
+        if ((lowerPrompt.contains("diff") || lowerPrompt.contains("compare")) && inlineBody.isNotBlank()) {
+            val parts = when {
+                inlineBody.contains("\n---\n") -> inlineBody.split("\n---\n", limit = 2)
+                inlineBody.contains("\n===\n") -> inlineBody.split("\n===\n", limit = 2)
+                else -> emptyList()
+            }
+            if (parts.size == 2) {
+                val diff = diffTexts(parts[0], parts[1])
+                val text = buildString {
+                    append("DIFF ANALYSIS (+${diff.addedCount} / -${diff.removedCount} / ${diff.unchangedCount} same • ${diff.latencyMs}ms)\n\n")
+                    diff.lines.filter { it.kind != DiffLineKind.SAME }.take(18).forEach { line ->
+                        val sign = if (line.kind == DiffLineKind.ADDED) "+" else "-"
+                        append("$sign L${line.lineNumber}: ${line.text}\n")
+                    }
+                    if (diff.addedCount == 0 && diff.removedCount == 0) {
+                        append("Both versions are identical.")
+                    }
+                }.trim()
+                return "Diff Analysis (Offline)" to text
+            }
+        }
+
+        // JSON detection
+        val looksJson = inlineBody.startsWith("{") || inlineBody.startsWith("[") || lowerPrompt.contains("json")
+        if (looksJson && inlineBody.isNotBlank()) {
+            val res = validateJson(inlineBody)
+            val text = buildString {
+                if (res.isValid) {
+                    append("JSON ANALYSIS • VALID (${res.keyCount} keys • depth ${res.maxDepth} • ${res.latencyMs}ms)\n\n")
+                    append("```\n${res.formattedOrError.take(1600)}\n```")
+                } else {
+                    append("JSON ANALYSIS • INVALID (${res.latencyMs}ms)\n\n")
+                    append("Issue: ${res.formattedOrError}")
+                }
+            }.trim()
+            return "JSON Analysis (Offline)" to text
+        }
+
+        // Log triage detection
+        val looksLogs = lowerPrompt.contains("log") || lowerPrompt.contains("crash") ||
+            lowerPrompt.contains("stacktrace") || lowerPrompt.contains("exception") ||
+            Regex("(?m)^.*\\b(ERROR|WARN|FATAL|Exception|Caused by)\\b").containsMatchIn(inlineBody)
+        if (looksLogs && inlineBody.isNotBlank()) {
+            val res = triageLogs(inlineBody)
+            val text = buildString {
+                append("LOG TRIAGE (${res.errorCount} errors • ${res.warnCount} warns • ${res.infoCount} info • ${res.latencyMs}ms)\n")
+                append("Top cause: ${res.topRootCause}\n")
+                if (res.exceptions.isNotEmpty()) {
+                    append("\nEXCEPTIONS\n")
+                    res.exceptions.entries.take(6).forEach { (name, count) ->
+                        append("• $name: $count\n")
+                    }
+                }
+                if (res.highlightedLines.isNotEmpty()) {
+                    append("\nKEY LINES\n")
+                    res.highlightedLines.take(6).forEach { append("• ${it.take(160)}\n") }
+                }
+            }.trim()
+            return "Log Triage (Offline)" to text
+        }
+
+        // CSV / Numeric Data detection
+        val numberMatches = Regex("-?\\d+(?:\\.\\d+)?").findAll(inlineBody).count()
+        val looksData = lowerPrompt.contains("csv") || lowerPrompt.contains("data") ||
+            lowerPrompt.contains("stats") || lowerPrompt.contains("outlier") ||
+            lowerPrompt.contains("average") || (inlineBody.contains(",") && numberMatches >= 3) ||
+            (inlineBody.lines().size >= 3 && numberMatches >= inlineBody.lines().size)
+        if (looksData && inlineBody.isNotBlank() && numberMatches >= 2) {
+            val res = analyzeData(inlineBody)
+            if (res.count >= 2) {
+                val fmt = { v: Double -> String.format(java.util.Locale.US, "%.2f", v) }
+                val text = buildString {
+                    append("DATA ANALYSIS (${res.count} values • ${res.latencyMs}ms)\n")
+                    append("• Sum: ${fmt(res.sum)}  • Mean: ${fmt(res.mean)}  • Median: ${fmt(res.median)}\n")
+                    append("• Min: ${fmt(res.minValue)}  • Max: ${fmt(res.maxValue)}  • Std Dev: ${fmt(res.stdDev)}\n")
+                    append("• Outliers: ${res.outlierCount}\n")
+                    append("• Trend: ${res.trendNote}\n")
+                    if (res.categoryTotals.isNotEmpty()) {
+                        append("\nCATEGORIES\n")
+                        res.categoryTotals.entries.take(6).forEach { (k, v) ->
+                            append("• $k: ${fmt(v)}\n")
+                        }
+                    }
+                }.trim()
+                return "Data Analysis (Offline)" to text
+            }
+        }
+
+        // If user didn't paste/attach text, analyze the current chat conversation
+        if (inlineBody.isBlank()) {
+            return if (chatTranscript.isNotBlank()) {
+                "Chat Analysis (Offline)" to analyzeAndSummarizeConversation("Current Chat", chatTranscript)
+            } else {
+                "Chat Analysis (Offline)" to "Tell me what to analyze — paste text, JSON, CSV/numbers, logs, or two snippets separated by `---`, attach a file, or ask \"Analyze my vault\"."
+            }
+        }
+
+        // General Text / Summary / Entity analysis
+        val res = analyzeText(inlineBody)
+        val text = buildString {
+            append("TEXT ANALYSIS (${res.wordCount} words • ${res.sentenceCount} sentences • ~${res.readingMinutes} min read • ${res.readabilityLabel} • ${res.latencyMs}ms)\n")
+            if (res.summarySentences.isNotEmpty()) {
+                append("\nKEY SUMMARY\n")
+                res.summarySentences.forEach { append("• ${it.take(220)}\n") }
+            }
+            if (res.topKeywords.isNotEmpty()) {
+                append("\nTOP KEYWORDS\n")
+                append(res.topKeywords.take(8).joinToString(" • ") { "${it.term} (${it.count})" })
+                append("\n")
+            }
+            if (res.entities.totalCount > 0) {
+                append("\nDETECTED DETAILS\n")
+                if (res.entities.dates.isNotEmpty()) append("• Dates: ${res.entities.dates.take(5).joinToString(", ")}\n")
+                if (res.entities.amounts.isNotEmpty()) append("• Amounts: ${res.entities.amounts.take(5).joinToString(", ")}\n")
+                if (res.entities.emails.isNotEmpty()) append("• Emails: ${res.entities.emails.take(4).joinToString(", ")}\n")
+                if (res.entities.urls.isNotEmpty()) append("• Links: ${res.entities.urls.take(4).joinToString(", ")}\n")
+                if (res.entities.actionItems.isNotEmpty()) {
+                    append("• Action items:\n")
+                    res.entities.actionItems.take(4).forEach { append("  - ${it.take(150)}\n") }
+                }
+                if (res.entities.questions.isNotEmpty()) {
+                    append("• Questions: ${res.entities.questions.size}\n")
+                }
+            }
+        }.trim()
+        return "Text Analysis (Offline)" to text
+    }
+
     fun isFuzzyMatch(token: String, targetWord: String): Boolean {
         if (targetWord.contains(token)) return true
         val maxDist = when {
