@@ -30,8 +30,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Camera
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Security
@@ -68,12 +70,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.core.RavanStatus
+import com.example.data.ChatThreadEntity
+import com.example.data.ProjectEntity
 import com.example.data.SavedWorkflowEntity
 import com.example.screen.RavanScreenShareService
 import com.example.screen.ScreenShareStateHolder
 import com.example.ui.components.FirebaseRequiredNoticeBanner
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ShareToChatDialog
 import com.example.ui.components.ravanVerticalScrollbar
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBlueSoft
@@ -106,6 +113,12 @@ fun LiveViewScreen(
     onAddStep: (String) -> Unit,
     onSaveWorkflow: (String) -> Unit,
     onDeleteWorkflow: (Long) -> Unit,
+    threads: List<ChatThreadEntity> = emptyList(),
+    projects: List<ProjectEntity> = emptyList(),
+    activeThreadId: Long? = null,
+    pinnedThreadIds: Set<Long> = emptySet(),
+    onSelectTargetChat: (targetThreadId: Long?, projectId: Long?) -> Unit = { _, _ -> },
+    onOpenSelectedChat: () -> Unit = {},
     onBeforeSystemPicker: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -115,6 +128,14 @@ fun LiveViewScreen(
     var newStep by remember { mutableStateOf("") }
     var workflowName by remember { mutableStateOf("") }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    var showTargetChatPicker by remember { mutableStateOf(false) }
+
+    val activeThread = remember(threads, activeThreadId) {
+        activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
+    }
+    val activeFolderName = remember(activeThread, projects) {
+        activeThread?.projectId?.let { pid -> projects.firstOrNull { it.id == pid }?.name }
+    }
 
     LaunchedEffect(shareState.isSharing, shareState.startedAtMs) {
         while (shareState.isSharing && shareState.startedAtMs > 0L) {
@@ -280,6 +301,66 @@ fun LiveViewScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.Black)
                         )
+                    }
+                }
+            }
+
+            // Selected target chat indicator (screen-share commands & replies are saved here)
+            Surface(
+                color = RavanSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, RavanBorderGlow.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (activeFolderName != null) Icons.Rounded.Folder else Icons.Rounded.ChatBubbleOutline,
+                        contentDescription = "Target chat",
+                        tint = RavanCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sending commands to",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RavanTextMuted
+                        )
+                        Text(
+                            text = activeThread?.title ?: "New general chat (auto-created)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RavanTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (activeFolderName != null) {
+                            Text(
+                                text = "Folder: $activeFolderName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RavanCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { showTargetChatPicker = true },
+                        modifier = Modifier.testTag("live_view_change_chat_button")
+                    ) {
+                        Text("Change", color = RavanCyan)
+                    }
+                    if (activeThread != null) {
+                        TextButton(
+                            onClick = onOpenSelectedChat,
+                            modifier = Modifier.testTag("live_view_open_chat_button")
+                        ) {
+                            Text("Open", color = RavanBlueSoft)
+                        }
                     }
                 }
             }
@@ -464,7 +545,26 @@ fun LiveViewScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(session.reply.sourceRef ?: "Live View", style = MaterialTheme.typography.labelLarge, color = RavanCyan)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = session.reply.sourceRef ?: "Live View",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = RavanCyan,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(
+                                onClick = onOpenSelectedChat,
+                                modifier = Modifier.testTag("live_view_reply_open_chat_button")
+                            ) {
+                                Text("View in Chat", color = RavanBlueSoft)
+                            }
+                        }
                         Text(session.reply.text, style = MaterialTheme.typography.bodyMedium, color = RavanTextPrimary)
                     }
                 }
@@ -562,5 +662,20 @@ fun LiveViewScreen(
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showTargetChatPicker) {
+        ShareToChatDialog(
+            pendingShare = null,
+            threads = threads,
+            projects = projects,
+            activeThreadId = activeThreadId,
+            pinnedThreadIds = pinnedThreadIds,
+            onSelectDestination = { targetThreadId, projectId, _ ->
+                showTargetChatPicker = false
+                onSelectTargetChat(targetThreadId, projectId)
+            },
+            onDismiss = { showTargetChatPicker = false }
+        )
     }
 }

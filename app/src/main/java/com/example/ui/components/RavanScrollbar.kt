@@ -25,7 +25,7 @@ fun Modifier.ravanVerticalScrollbar(
     state: ScrollState,
     color: Color = RavanCyan,
     width: Dp = 4.dp,
-    endPadding: Dp = 2.dp
+    endPadding: Dp = 4.dp
 ): Modifier = composed {
     val alpha by animateFloatAsState(
         targetValue = if (state.isScrollInProgress) 0.78f else 0.34f,

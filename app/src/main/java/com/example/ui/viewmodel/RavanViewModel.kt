@@ -89,6 +89,15 @@ data class LiveScreenSession(
     val isLoading: Boolean = false
 )
 
+data class PendingExternalShare(
+    val text: String? = null,
+    val uri: String? = null,
+    val mimeType: String? = null,
+    val label: String,
+    val preview: String,
+    val hasWaitingTaskHandoff: Boolean = false
+)
+
 data class CameraCoachSession(
     val mode: String = "Inspect",
     val question: String = "",
@@ -202,6 +211,9 @@ class RavanViewModel(
 
     private val _hasPendingShare = MutableStateFlow(false)
     val hasPendingShare: StateFlow<Boolean> = _hasPendingShare.asStateFlow()
+
+    private val _pendingShareRequest = MutableStateFlow<PendingExternalShare?>(null)
+    val pendingShareRequest: StateFlow<PendingExternalShare?> = _pendingShareRequest.asStateFlow()
 
     private val _navigateRequestRoute = MutableStateFlow<String?>(null)
     val navigateRequestRoute: StateFlow<String?> = _navigateRequestRoute.asStateFlow()
@@ -334,8 +346,11 @@ class RavanViewModel(
         }
         if (_hasPendingShare.value) {
             _hasPendingShare.value = false
-            _navigateRequestRoute.value = "live_view"
-            notify("Opened shared content safely in Live View.")
+            if (_pendingShareRequest.value != null) {
+                notify("Choose a chat or folder chat for your shared item.")
+            } else {
+                _navigateRequestRoute.value = "chats"
+            }
         }
     }
 
@@ -536,27 +551,52 @@ class RavanViewModel(
         return readTextFromUri(uri).take(12_000)
     }
 
+    private fun resolveSharedDisplayName(uri: Uri, mimeType: String?): String {
+        val queried = runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            }
+        }.getOrNull()
+        return queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: when {
+                mimeType?.startsWith("image/") == true -> "Shared Image"
+                mimeType == "application/pdf" -> "Shared PDF"
+                mimeType?.startsWith("text/") == true -> "Shared Text File"
+                else -> "Shared File"
+            }
+    }
+
     /**
-     * Handle Share-to-RAVAN (ACTION_SEND) from Chrome, WhatsApp, Files, etc.
-     * Content waits safely behind fingerprint lock when lock is enabled.
+     * Handle Share-to-RAVAN (ACTION_SEND) from Chrome, WhatsApp, Files, Screenshots, etc.
+     * Prompts the user to choose any chat or project folder chat (waiting behind fingerprint lock when locked).
      */
     fun handleSharedContent(sharedText: String?, sharedUri: Uri?, mimeType: String?) {
         if (sharedText.isNullOrBlank() && sharedUri == null) return
 
         viewModelScope.launch {
             val label = when {
-                sharedUri != null -> sharedUri.lastPathSegment ?: "Shared ${mimeType ?: "item"}"
+                sharedUri != null -> resolveSharedDisplayName(sharedUri, mimeType)
                 !sharedText.isNullOrBlank() -> "Shared Text"
                 else -> "Shared Item"
             }
 
             val loadedText = when {
                 !sharedText.isNullOrBlank() -> sharedText.take(64_000)
-                sharedUri != null && (mimeType?.startsWith("text/") == true || mimeType == "application/json") ->
-                    readTextFromUri(sharedUri)
+                sharedUri != null -> readAttachmentPreview(sharedUri, label)
                 else -> ""
             }
 
+            val activeRun = _automationRun.value
+            val waitingForHandoff = activeRun?.steps?.any {
+                it.status == StepStatus.NEEDS_HANDOFF || it.status == StepStatus.NEEDS_PERMISSION
+            } == true
+            if (waitingForHandoff && loadedText.isNotBlank()) {
+                _pendingSharedResult.value = loadedText
+            }
+
+            // Keep Live View source updated too, in case the user picks "Inspect in Live View"
             _liveScreen.value = _liveScreen.value.copy(
                 sourceLabel = label,
                 sourceUri = sharedUri?.toString(),
@@ -566,29 +606,145 @@ class RavanViewModel(
 
             repository.logActivity("saw", "Received shared content: $label (kept strictly local).")
 
-            if (loadedText.isNotBlank()) {
-                val activeRun = _automationRun.value
-                val waitingForHandoff = activeRun?.steps?.any {
-                    it.status == StepStatus.NEEDS_HANDOFF || it.status == StepStatus.NEEDS_PERMISSION
-                } == true
-                if (waitingForHandoff) {
-                    _pendingSharedResult.value = loadedText
-                }
-                askLiveScreen("Explain this shared content clearly.")
-            }
+            _pendingShareRequest.value = PendingExternalShare(
+                text = loadedText.takeIf { it.isNotBlank() },
+                uri = sharedUri?.toString(),
+                mimeType = mimeType,
+                label = label,
+                preview = loadedText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120).orEmpty(),
+                hasWaitingTaskHandoff = waitingForHandoff && loadedText.isNotBlank()
+            )
 
             if (_isAppLocked.value) {
                 _hasPendingShare.value = true
             } else {
-                val hasWaitingRun = _automationRun.value?.steps?.any { it.status == StepStatus.NEEDS_HANDOFF } == true
-                if (hasWaitingRun && loadedText.isNotBlank()) {
-                    _navigateRequestRoute.value = "tasks"
-                    notify("Shared AI reply received — review & apply to your active step.")
-                } else {
-                    _navigateRequestRoute.value = "live_view"
-                    notify("Opened shared content in Live View.")
+                notify("Choose a chat or folder chat for \"$label\".")
+            }
+        }
+    }
+
+    fun dismissPendingShare() {
+        _pendingShareRequest.value = null
+    }
+
+    fun sendPendingShareToActiveTask() {
+        val share = _pendingShareRequest.value ?: return
+        if (!share.text.isNullOrBlank()) {
+            _pendingSharedResult.value = share.text
+        }
+        _pendingShareRequest.value = null
+        _navigateRequestRoute.value = "tasks"
+        notify("Shared content ready — review & apply to your active task step.")
+    }
+
+    fun routePendingShareToChat(
+        targetThreadId: Long?,
+        projectId: Long?,
+        optionalPrompt: String,
+        openInLiveView: Boolean = false
+    ) {
+        val share = _pendingShareRequest.value ?: return
+        _pendingShareRequest.value = null
+
+        viewModelScope.launch {
+            if (openInLiveView) {
+                _liveScreen.value = _liveScreen.value.copy(
+                    sourceLabel = share.label,
+                    sourceUri = share.uri,
+                    extractedText = share.text.orEmpty(),
+                    reply = null
+                )
+                _navigateRequestRoute.value = "live_view"
+                askLiveScreen(optionalPrompt.ifBlank { "Explain this shared content clearly." })
+                return@launch
+            }
+
+            val destinationThreadId: Long? = when {
+                targetThreadId != null -> targetThreadId
+                projectId != null -> {
+                    val proj = projects.value.firstOrNull { it.id == projectId }
+                    if (proj != null) {
+                        ProjectFolderManager.syncProjectDetails(app, proj)
+                        val existingTitles = threads.value.map { it.title.lowercase() }.toSet()
+                        var nextNum = threads.value.count { it.projectId == proj.id } + 1
+                        var uniqueTitle = optionalPrompt.ifBlank { share.label }.take(32).ifBlank {
+                            "${proj.name.take(22)} • Chat #$nextNum"
+                        }
+                        while (existingTitles.contains(uniqueTitle.lowercase())) {
+                            nextNum++
+                            uniqueTitle = "${proj.name.take(22)} • Chat #$nextNum"
+                        }
+                        repository.createThread(title = uniqueTitle, projectId = proj.id).also {
+                            _projectFilesVersion.value += 1
+                        }
+                    } else null
+                }
+                else -> {
+                    val newTitle = optionalPrompt.ifBlank { share.label }.take(42).ifBlank { "Shared Chat" }
+                    repository.createThread(title = newTitle, projectId = null)
                 }
             }
+
+            _activeThreadId.value = destinationThreadId
+            _navigateRequestRoute.value = "chats"
+
+            val messageText = buildString {
+                if (optionalPrompt.isNotBlank()) {
+                    append(optionalPrompt)
+                } else {
+                    append("Analyze this shared item: ${share.label}")
+                }
+                val sharedBody = share.text
+                if (!sharedBody.isNullOrBlank() && share.uri == null) {
+                    append("\n\n")
+                    append(sharedBody)
+                }
+            }
+
+            sendChatMessage(
+                rawInput = messageText,
+                attachmentName = if (share.uri != null || !share.text.isNullOrBlank()) share.label else null,
+                attachmentUri = share.uri
+            )
+
+            val targetLabel = when {
+                targetThreadId != null -> threads.value.firstOrNull { it.id == targetThreadId }?.title ?: "selected chat"
+                projectId != null -> projects.value.firstOrNull { it.id == projectId }?.name?.let { "folder '$it'" } ?: "folder chat"
+                else -> "new chat"
+            }
+            notify("Shared \"${share.label}\" to $targetLabel.")
+        }
+    }
+
+    fun selectTargetChatForLiveScreen(targetThreadId: Long?, projectId: Long?) {
+        viewModelScope.launch {
+            val destId: Long? = when {
+                targetThreadId != null -> targetThreadId
+                projectId != null -> {
+                    val proj = projects.value.firstOrNull { it.id == projectId }
+                    if (proj != null) {
+                        ProjectFolderManager.syncProjectDetails(app, proj)
+                        var nextNum = threads.value.count { it.projectId == proj.id } + 1
+                        val existingTitles = threads.value.map { it.title.lowercase() }.toSet()
+                        var title = "${proj.name.take(22)} • Screen #$nextNum"
+                        while (existingTitles.contains(title.lowercase())) {
+                            nextNum++
+                            title = "${proj.name.take(22)} • Screen #$nextNum"
+                        }
+                        repository.createThread(title = title, projectId = proj.id).also {
+                            _projectFilesVersion.value += 1
+                        }
+                    } else null
+                }
+                else -> repository.createThread(title = "Screen Share Chat", projectId = null)
+            }
+            _activeThreadId.value = destId
+            val label = when {
+                targetThreadId != null -> threads.value.firstOrNull { it.id == targetThreadId }?.title ?: "selected chat"
+                projectId != null -> projects.value.firstOrNull { it.id == projectId }?.name?.let { "new chat in '$it'" } ?: "folder chat"
+                else -> "new general chat"
+            }
+            notify("Screen share commands will post to $label.")
         }
     }
 
@@ -1642,21 +1798,65 @@ class RavanViewModel(
         _liveScreen.value = _liveScreen.value.copy(watchOnly = watchOnly, formAssistMode = formAssist)
     }
 
-    fun askLiveScreen(question: String) {
+    fun askLiveScreen(question: String, fallbackSourceLabel: String = "Live Screen Share") {
         val current = _liveScreen.value
-        val src = current.sourceLabel.ifBlank { "Pasted / Shared Content" }
-        _liveScreen.value = current.copy(question = question, isLoading = true)
+        val src = current.sourceLabel.ifBlank { fallbackSourceLabel }
+        val cleanQuestion = question.trim().ifBlank { "Explain this screen clearly." }
+        _liveScreen.value = current.copy(question = cleanQuestion, isLoading = true)
         _status.value = RavanStatus.SEEING_SCREEN
         viewModelScope.launch {
             val reply = aiRepository.explainScreen(
                 descriptionOrTitle = src,
                 extractedText = current.extractedText,
-                question = question,
+                question = cleanQuestion,
                 watchOnly = current.watchOnly,
                 formAssistMode = current.formAssistMode,
                 language = settings.value.language
             )
             _liveScreen.value = _liveScreen.value.copy(reply = reply, isLoading = false)
+
+            // Persist the screen-share command & reply into the currently selected chat thread
+            if (settings.value.saveOwnChats) {
+                val isNewThread = _activeThreadId.value == null
+                val initialTitle = cleanQuestion.take(42).ifBlank { "Screen Share" }
+                val threadId = _activeThreadId.value ?: repository.createThread(
+                    initialTitle
+                ).also { _activeThreadId.value = it }
+                val threadEntity = threads.value.firstOrNull { it.id == threadId }
+                val threadTitle = threadEntity?.title ?: initialTitle
+                val promptForChat = if (current.extractedText.isNotBlank() && current.sourceUri == null) {
+                    "$cleanQuestion\n\n[Screen text]\n${current.extractedText.take(1500)}"
+                } else {
+                    cleanQuestion
+                }
+                val msgId = repository.saveChatTurn(
+                    threadId = threadId,
+                    promptRaw = promptForChat,
+                    responseRaw = reply.text,
+                    attachmentName = src,
+                    attachmentUri = current.sourceUri,
+                    sourceRef = reply.sourceRef ?: "Live Screen • $src",
+                    isSampleAi = reply.isSampleResponse,
+                    updateTitleIfFirst = isNewThread || isGenericThreadTitle(threadTitle)
+                )
+                val projId = threadEntity?.projectId
+                val proj = projId?.let { id -> projects.value.firstOrNull { it.id == id } }
+                if (msgId >= 0L && proj != null) {
+                    ProjectFolderManager.appendChatTurn(
+                        context = app,
+                        projectName = proj.name,
+                        threadId = threadId,
+                        threadTitle = threadTitle,
+                        promptText = cleanQuestion,
+                        responseText = reply.text
+                    )
+                    _projectFilesVersion.value += 1
+                }
+                if (msgId >= 0L) {
+                    notify("Saved screen command & answer to \"$threadTitle\".")
+                }
+            }
+
             _status.value = if (settings.value.wakeListeningEnabled) RavanStatus.WAITING_FOR_PHRASE else RavanStatus.OFF
         }
     }

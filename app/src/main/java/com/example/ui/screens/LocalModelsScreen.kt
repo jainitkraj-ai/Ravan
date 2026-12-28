@@ -409,7 +409,7 @@ fun LocalModelsScreen(
                 name = "Offline Rule & Recall Engine",
                 state = "ACTIVE",
                 stateColor = RavanGreen,
-                detail = "Handles memory recall, custom answers, GST/EMI/discount/math, date/time, UUID/SHA-256, static code inspection, and text analysis."
+                detail = "Handles memory recall, custom answers, discount/split/math, date/time, UUID/SHA-256, static code inspection, and text analysis."
             )
             EngineCard(
                 name = "Built-in Chat Analysis Engine",

@@ -16,16 +16,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -47,6 +54,7 @@ import com.example.core.RavanStatus
 import com.example.data.RavanSettingsState
 import com.example.ui.components.RavanTopBar
 import com.example.ui.components.ravanVerticalScrollbar
+import com.example.ui.theme.RavanAmber
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBorderSubtle
@@ -70,6 +78,9 @@ fun SettingsScreen(
     onSetSaveOwnChats: (Boolean) -> Unit,
     onSetLearnFromVisibleChats: (Boolean) -> Unit,
     onSetWakeListening: (Boolean) -> Unit,
+    onSetWakePhrase: (String) -> Unit = {},
+    onTestWakePhraseMic: ((String) -> Unit, (String) -> Unit) -> Unit = { _, _ -> },
+    onSetTheftMode: (Boolean, String?) -> Unit = { _, _ -> },
     onSetLockScreenCalls: (Boolean) -> Unit,
     onSetFingerprintLock: (Boolean) -> Unit,
     onSetLanguage: (RavanLanguage) -> Unit,
@@ -84,6 +95,10 @@ fun SettingsScreen(
     val context = LocalContext.current
     var nameDraft by remember(settings.userName) { mutableStateOf(settings.userName) }
     var subtitleDraft by remember(settings.userSubtitle) { mutableStateOf(settings.userSubtitle) }
+    var wakeDraft by remember(settings.wakePhrase) { mutableStateOf(settings.wakePhrase) }
+    var wakeTestStatus by remember { mutableStateOf<String?>(null) }
+    var theftDraft by remember(settings.theftPhrase) { mutableStateOf(settings.theftPhrase) }
+    var theftSavedNotice by remember { mutableStateOf<String?>(null) }
 
     var micGranted by remember {
         mutableStateOf(
@@ -96,7 +111,30 @@ fun SettingsScreen(
         )
     }
 
+    val startVoiceWakeTest: () -> Unit = {
+        wakeTestStatus = "Listening… say \"${wakeDraft.trim()}\""
+        onTestWakePhraseMic(
+            { heard ->
+                val expected = wakeDraft.trim().lowercase()
+                val actual = heard.trim().lowercase()
+                wakeTestStatus = if (actual.contains(expected) && expected.isNotEmpty()) {
+                    "Matched! Heard: \"$heard\""
+                } else {
+                    "Didn't match \"$wakeDraft\". Heard: \"$heard\""
+                }
+            },
+            { err ->
+                wakeTestStatus = "Voice test error: $err"
+            }
+        )
+    }
+
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { micGranted = it }
+    val wakeTestMicLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        if (granted) startVoiceWakeTest()
+        else wakeTestStatus = "Microphone permission is needed to test your phrase by voice."
+    }
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camGranted = it }
 
     Column(
@@ -148,8 +186,183 @@ fun SettingsScreen(
                     )
                     Button(
                         onClick = { onUpdateProfile(nameDraft, subtitleDraft) },
-                        colors = ButtonDefaults.buttonColors(containerColor = RavanBlue)
+                        colors = ButtonDefaults.buttonColors(containerColor = RavanBlue),
+                        modifier = Modifier.height(48.dp)
                     ) { Text("Save Profile", color = Color.White) }
+                }
+            }
+
+            // Wake Phrase Control (moved from Tools)
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, RavanBorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Mic, contentDescription = null, tint = RavanCyan)
+                            Text("Wake Phrase Control", style = MaterialTheme.typography.titleMedium, color = RavanCyan)
+                        }
+                        Switch(
+                            checked = settings.wakeListeningEnabled,
+                            onCheckedChange = onSetWakeListening,
+                            colors = SwitchDefaults.colors(checkedTrackColor = RavanBlue)
+                        )
+                    }
+                    Text(
+                        "Choose a unique wake phrase to avoid accidental triggers. Stops automatically when the screen turns off.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RavanTextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = wakeDraft,
+                            onValueChange = { wakeDraft = it },
+                            label = { Text("Wake phrase") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RavanCyan,
+                                unfocusedBorderColor = RavanBorderSubtle,
+                                focusedTextColor = RavanTextPrimary,
+                                unfocusedTextColor = RavanTextPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_wake_phrase_input")
+                        )
+                        Button(
+                            onClick = { onSetWakePhrase(wakeDraft) },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavanBlue),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("settings_wake_phrase_save")
+                        ) { Text("Save", color = Color.White) }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val hasMic = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMic) startVoiceWakeTest()
+                            else wakeTestMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_wake_phrase_test")
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp), tint = RavanCyan)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test by Voice", color = RavanCyan)
+                    }
+                    if (wakeTestStatus != null) {
+                        Text(
+                            text = wakeTestStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (wakeTestStatus!!.startsWith("Matched")) RavanGreen else RavanAmber
+                        )
+                    }
+                }
+            }
+
+            // Theft Mode (moved from Tools)
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (settings.theftModeEnabled) RavanAmber.copy(alpha = 0.5f) else RavanBorderSubtle
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, tint = RavanAmber)
+                            Text("Theft Mode", style = MaterialTheme.typography.titleMedium, color = RavanTextPrimary)
+                        }
+                        Switch(
+                            checked = settings.theftModeEnabled,
+                            onCheckedChange = { enabled ->
+                                theftSavedNotice = null
+                                onSetTheftMode(enabled, theftDraft.trim().ifBlank { null })
+                            },
+                            colors = SwitchDefaults.colors(checkedTrackColor = RavanAmber),
+                            modifier = Modifier.testTag("settings_theft_switch")
+                        )
+                    }
+                    Text(
+                        "Anti-theft trigger: when you enter your secret phrase (or /theft), RAVAN captures and encrypts a camera photo on this device. Android's camera indicator stays visible.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RavanTextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = theftDraft,
+                            onValueChange = {
+                                theftDraft = it
+                                theftSavedNotice = null
+                            },
+                            label = { Text("Secret trigger phrase (/theft)") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RavanAmber,
+                                unfocusedBorderColor = RavanBorderSubtle,
+                                focusedTextColor = RavanTextPrimary,
+                                unfocusedTextColor = RavanTextPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_theft_phrase_input")
+                        )
+                        Button(
+                            onClick = {
+                                onSetTheftMode(settings.theftModeEnabled, theftDraft.trim().ifBlank { null })
+                                theftSavedNotice = "Secret phrase saved."
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavanAmber),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("settings_theft_phrase_save")
+                        ) { Text("Save", color = RavanBgDeep) }
+                    }
+                    if (theftSavedNotice != null) {
+                        Text(
+                            text = theftSavedNotice.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RavanGreen
+                        )
+                    }
                 }
             }
 

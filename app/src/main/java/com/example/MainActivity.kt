@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.BiometricLockScreen
 import com.example.ui.components.FloatingAssistantPanelOverlay
 import com.example.ui.components.RavanSidebarContent
+import com.example.ui.components.ShareToChatDialog
 import com.example.ui.navigation.RavanDestination
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.ChatsScreen
@@ -116,6 +117,10 @@ class MainActivity : ComponentActivity() {
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
         viewModel.handleSharedContent(text, uri, mime)
+        // Clear consumed share action/extras so rotation does not re-open the picker
+        intent.action = null
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
     }
 }
 
@@ -144,6 +149,7 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
     val projectFilesVersion by viewModel.projectFilesVersion.collectAsStateWithLifecycle()
     val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
     val hasPendingShare by viewModel.hasPendingShare.collectAsStateWithLifecycle()
+    val pendingShareRequest by viewModel.pendingShareRequest.collectAsStateWithLifecycle()
     val navigateRequestRoute by viewModel.navigateRequestRoute.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val pendingWakeTestPhrase by viewModel.pendingWakeTestPhrase.collectAsStateWithLifecycle()
@@ -422,6 +428,14 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onAddStep = { viewModel.addRecordedStep(it) },
                     onSaveWorkflow = { viewModel.saveRecordedWorkflow(it) },
                     onDeleteWorkflow = { viewModel.deleteWorkflow(it) },
+                    threads = threads,
+                    projects = projects,
+                    activeThreadId = activeThreadId,
+                    pinnedThreadIds = settings.pinnedThreadIds,
+                    onSelectTargetChat = { targetThreadId, projectId ->
+                        viewModel.selectTargetChatForLiveScreen(targetThreadId, projectId)
+                    },
+                    onOpenSelectedChat = { navigateTo(RavanDestination.CHATS) },
                     onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
                 )
 
@@ -632,7 +646,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     projects = projects,
                     notes = memoryNotes,
                     tasks = tasks,
-                    onSaveDiagramNote = { title, body -> viewModel.saveNote(title, body, "diagram") }
+                    onSaveDiagramNote = { title, body -> viewModel.saveNote(title, body, "diagram") },
+                    onBeforeSystemPicker = { viewModel.suppressAutoLockOnce() }
                 )
 
                 RavanDestination.LOCAL_MODELS -> LocalModelsScreen(
@@ -667,6 +682,9 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSetSaveOwnChats = { viewModel.setSaveOwnChats(it) },
                     onSetLearnFromVisibleChats = { viewModel.setLearnFromVisibleChats(it) },
                     onSetWakeListening = { viewModel.setWakeListening(it) },
+                    onSetWakePhrase = { viewModel.setWakePhrase(it) },
+                    onTestWakePhraseMic = { onResult, onError -> viewModel.dictateOnce(onResult, onError) },
+                    onSetTheftMode = { on, p -> viewModel.setTheftMode(on, p) },
                     onSetLockScreenCalls = { viewModel.setLockScreenCalls(it) },
                     onSetFingerprintLock = { viewModel.setFingerprintLock(it) },
                     onSetLanguage = { viewModel.setLanguage(it) },
@@ -834,6 +852,38 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     }
                 },
                 onDismiss = { showSearchSheet = false }
+            )
+        }
+
+        val shareRequest = pendingShareRequest
+        if (shareRequest != null) {
+            ShareToChatDialog(
+                pendingShare = shareRequest,
+                threads = threads,
+                projects = projects,
+                activeThreadId = activeThreadId,
+                pinnedThreadIds = settings.pinnedThreadIds,
+                hasWaitingTaskHandoff = shareRequest.hasWaitingTaskHandoff,
+                onSelectDestination = { targetThreadId, projectId, promptNote ->
+                    viewModel.routePendingShareToChat(
+                        targetThreadId = targetThreadId,
+                        projectId = projectId,
+                        optionalPrompt = promptNote,
+                        openInLiveView = false
+                    )
+                },
+                onOpenInLiveView = { promptNote ->
+                    viewModel.routePendingShareToChat(
+                        targetThreadId = activeThreadId,
+                        projectId = null,
+                        optionalPrompt = promptNote,
+                        openInLiveView = true
+                    )
+                },
+                onSendToActiveTask = {
+                    viewModel.sendPendingShareToActiveTask()
+                },
+                onDismiss = { viewModel.dismissPendingShare() }
             )
         }
     }

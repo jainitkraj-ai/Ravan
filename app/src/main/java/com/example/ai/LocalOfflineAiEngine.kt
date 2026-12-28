@@ -200,9 +200,9 @@ class LocalOfflineAiEngine : AiRepository {
             val nameHint = activeProject?.let { " Current project: ${it.name}." }.orEmpty()
             return AiReply(
                 text = if (hindi) {
-                    "Namaste! Main RAVAN hoon. Aap kuch bhi save kar sakte hain ('save i am raj' / 'yaad rakhna ...'), GST/EMI calculate karein, password/UUID banayein, ya code check karein.$nameHint"
+                    "Namaste! Main RAVAN hoon. Aap kuch bhi save kar sakte hain ('save i am raj' / 'yaad rakhna ...'), discount/split calculate karein, password/UUID banayein, ya code check karein.$nameHint"
                 } else {
-                    "Hey! I'm RAVAN. I can remember notes (\"save i am raj\"), calculate GST/discounts/splits, generate passwords & UUIDs, analyze code/JSON, and summarize shared text or chats.$nameHint"
+                    "Hey! I'm RAVAN. I can remember notes (\"save i am raj\"), calculate discounts & splits, generate passwords & UUIDs, analyze code/JSON, and summarize shared text or chats.$nameHint"
                 },
                 sourceRef = "RAVAN"
             )
@@ -211,9 +211,9 @@ class LocalOfflineAiEngine : AiRepository {
         // 10. Clean local fallback
         return AiReply(
             text = if (hindi) {
-                "\"$trimmed\" ke liye aapke vault mein abhi koi note ya saved answer nahi mila.\n\nAap ye kar sakte hain:\n• \"save ...\" ya \"yaad rakhna ...\" likhkar memory mein save karein\n• GST/Discount/Math (\"18% gst on 4500\", \"split 1500 by 3\") ya \"uuid\" try karein\n• Code/JSON paste karke check karein\n• Text ya chat file summarize karein."
+                "\"$trimmed\" ke liye aapke vault mein abhi koi note ya saved answer nahi mila.\n\nAap ye kar sakte hain:\n• \"save ...\" ya \"yaad rakhna ...\" likhkar memory mein save karein\n• Discount/Math (\"20% off 1200\", \"split 1500 by 3\") ya \"uuid\" try karein\n• Code/JSON paste karke check karein\n• Text ya chat file summarize karein."
             } else {
-                "No saved note or answer matched \"${trimmed.take(80)}\" yet.\n\nYou can:\n• Say \"save ...\" or \"remember that ...\" to store it\n• Run quick math like \"18% gst on 4500\", \"20% off 1200\", or \"split 2400 by 4\"\n• Generate a \"uuid\" or \"generate password 16\", or paste code/JSON to inspect\n• Share text or files to Live View for instant analysis."
+                "No saved note or answer matched \"${trimmed.take(80)}\" yet.\n\nYou can:\n• Say \"save ...\" or \"remember that ...\" to store it\n• Run quick math like \"20% off 1200\" or \"split 2400 by 4\"\n• Generate a \"uuid\" or \"generate password 16\", or paste code/JSON to inspect\n• Share text or files to Live View for instant analysis."
             },
             sourceRef = "RAVAN",
             proposedProjectNote = proposalText,
@@ -472,14 +472,6 @@ class LocalOfflineAiEngine : AiRepository {
                 val hex = digest.joinToString("") { "%02x".format(it) }
                 return "SHA-256(\"$target\"):\n$hex"
             }
-        }
-
-        // GST calculator: "18% gst on 4500"
-        Regex("([0-9]+(?:\\.[0-9]+)?)\\s*%?\\s*gst\\s*(?:on|of|for)?\\s*([0-9]+(?:\\.[0-9]+)?)").find(lower)?.let { m ->
-            val rate = m.groupValues[1].toDoubleOrNull() ?: return null
-            val base = m.groupValues[2].toDoubleOrNull() ?: return null
-            val tax = base * (rate / 100.0)
-            return "GST Breakdown ($rate% on ${formatNum(base)}):\n• GST Amount: ${formatNum(tax)}\n• Total (Incl. GST): ${formatNum(base + tax)}\n• CGST + SGST: ${formatNum(tax / 2)} + ${formatNum(tax / 2)}"
         }
 
         // Discount calculator: "20% off 1200"
