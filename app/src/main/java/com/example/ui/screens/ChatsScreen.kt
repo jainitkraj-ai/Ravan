@@ -338,6 +338,12 @@ fun ChatsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             attachedUri = uri.toString()
             attachedLabel = resolveDisplayName(uri, "File Attachment")
         }

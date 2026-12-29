@@ -15,6 +15,8 @@ Because the cloud preview container does not ship Android NDK, CMake, or a C++ c
 4. Sync Gradle and build on an **`arm64-v8a`** Android device. `app/build.gradle.kts` automatically detects `llama.cpp/CMakeLists.txt` and compiles `libllama_ravan.so` with `GGML_NATIVE=OFF`, `GGML_OPENMP=OFF`, `LLAMA_CURL=OFF`, and static `llama` linkage (zero network access).
 5. To temporarily disable the native build without deleting `llama.cpp`, pass `-PenableLlamaCpp=false`.
 
-## API Compatibility Note
+## API Compatibility & Pinned Version
 
-`llama_jni.cpp` targets modern `ggml-org/llama.cpp` C APIs (`llama_model_load_from_file`, `llama_init_from_model`, `llama_model_get_vocab`, `llama_memory_clear`, `llama_sampler_chain_*`, and `llama_vocab_is_eog`).
+`scripts/setup_llama_cpp.sh` is pinned to **`ggml-org/llama.cpp` tag `v1.2.0`** (commit `7b923e60af99239b876f33c192b736623ab573cf`). Override with `LLAMA_CPP_REF=<tag>` only after verifying API compatibility.
+
+`llama_jni.cpp` targets modern `ggml-org/llama.cpp` C APIs (`llama_model_load_from_file`, `llama_init_from_model`, `llama_model_get_vocab`, `llama_memory_clear`, `llama_sampler_chain_*`, and `llama_vocab_is_eog`), all confirmed present in `v1.2.0`.

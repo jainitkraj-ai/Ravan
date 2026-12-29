@@ -38,10 +38,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NoteAdd
@@ -123,6 +126,7 @@ fun ProjectFolderDetailScreen(
     onStopAutoGsd: () -> Unit = {},
     onAddNote: () -> Unit,
     onImportFile: () -> Unit,
+    onDownloadProject: () -> Unit = {},
     onEditProject: () -> Unit,
     onSyncChats: () -> Unit,
     onDeleteProject: () -> Unit,
@@ -256,9 +260,14 @@ fun ProjectFolderDetailScreen(
                         onClick = { showOverflow = false; onAddNote() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Import File", color = RavanTextPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.AttachFile, null, tint = RavanCyan) },
+                        text = { Text("Link File (no copy)", color = RavanTextPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Link, null, tint = RavanCyan) },
                         onClick = { showOverflow = false; onImportFile() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Download Project (.zip)", color = RavanTextPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.Download, null, tint = RavanCyan) },
+                        onClick = { showOverflow = false; onDownloadProject() }
                     )
                     DropdownMenuItem(
                         text = { Text("Sync Chats", color = RavanTextPrimary) },
@@ -313,8 +322,8 @@ fun ProjectFolderDetailScreen(
                             onClick = { showPlusMenu = false; onAddNote() }
                         )
                         DropdownMenuItem(
-                            text = { Text("Import File", color = RavanTextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.AttachFile, null, tint = RavanCyan) },
+                            text = { Text("Link File (no copy)", color = RavanTextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Link, null, tint = RavanCyan) },
                             onClick = { showPlusMenu = false; onImportFile() }
                         )
                         DropdownMenuItem(
@@ -560,30 +569,48 @@ fun ProjectFolderDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onAddNote,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("sources_add_note_button")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.NoteAdd, null, tint = RavanCyan, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Add Note", color = RavanCyan)
+                                OutlinedButton(
+                                    onClick = onAddNote,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("sources_add_note_button")
+                                ) {
+                                    Icon(Icons.Rounded.NoteAdd, null, tint = RavanCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Add Note", color = RavanCyan)
+                                }
+                                OutlinedButton(
+                                    onClick = onImportFile,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.4f)),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("sources_import_file_button")
+                                ) {
+                                    Icon(Icons.Rounded.Link, null, tint = RavanTextPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Link File", color = RavanTextPrimary)
+                                }
                             }
                             OutlinedButton(
-                                onClick = onImportFile,
+                                onClick = onDownloadProject,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, RavanBorderSubtle),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("sources_import_file_button")
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sources_download_project_button")
                             ) {
-                                Icon(Icons.Rounded.AttachFile, null, tint = RavanTextPrimary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Download, null, tint = RavanCyan, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.size(6.dp))
-                                Text("Import File", color = RavanTextPrimary)
+                                Text("Download Project (.zip)", color = RavanTextPrimary)
                             }
+                            Text(
+                                text = "Linked files stay on your device (no copy, no size limit). ZIP export includes notes, chats, GSD files, and a list of linked addresses.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RavanTextMuted,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
                         }
                     }
                     item {
@@ -598,8 +625,11 @@ fun ProjectFolderDetailScreen(
                         Surface(
                             color = RavanSurface,
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, RavanBorderSubtle),
-                            onClick = { if (file.isTextReadable) onPreviewFile(file) },
+                            border = BorderStroke(
+                                1.dp,
+                                if (file.isLinked) RavanCyan.copy(alpha = 0.4f) else RavanBorderSubtle
+                            ),
+                            onClick = { onPreviewFile(file) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -610,9 +640,9 @@ fun ProjectFolderDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    Icons.Rounded.Description,
-                                    contentDescription = null,
-                                    tint = if (file.folderGroup == "GSD State") RavanCyan else RavanTextSecondary,
+                                    imageVector = if (file.isLinked) Icons.Rounded.Link else Icons.Rounded.Description,
+                                    contentDescription = if (file.isLinked) "Linked on-device file" else "Stored file",
+                                    tint = if (file.isLinked || file.folderGroup == "GSD State") RavanCyan else RavanTextSecondary,
                                     modifier = Modifier.size(19.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -623,17 +653,26 @@ fun ProjectFolderDetailScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val sizeLabel = ProjectFolderManager.formatByteSize(file.sizeBytes)
+                                    val meta = if (file.isLinked) {
+                                        val access = if (file.isPersistent) "Device link" else "Temp link"
+                                        "$access • $sizeLabel • No copy"
+                                    } else {
+                                        "${file.folderGroup} • $sizeLabel"
+                                    }
                                     Text(
-                                        text = "${file.folderGroup} • ${file.sizeBytes} B",
+                                        text = meta,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = RavanTextMuted
+                                        color = if (file.isLinked) RavanCyan.copy(alpha = 0.85f) else RavanTextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 if (file.name != "project_details.md") {
                                     IconButton(onClick = { onDeleteFile(file) }) {
                                         Icon(
-                                            Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete ${file.name}",
+                                            imageVector = if (file.isLinked) Icons.Rounded.LinkOff else Icons.Rounded.DeleteOutline,
+                                            contentDescription = if (file.isLinked) "Unlink ${file.name}" else "Delete ${file.name}",
                                             tint = RavanTextMuted,
                                             modifier = Modifier.size(18.dp)
                                         )

@@ -166,6 +166,12 @@ fun LiveViewScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             val mime = context.contentResolver.getType(uri)
             onSelectSource(uri.lastPathSegment ?: "Selected Document", uri.toString(), mime)
         }

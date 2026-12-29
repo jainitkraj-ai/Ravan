@@ -534,31 +534,53 @@ class RavanViewModel(
         )
     }
 
-    suspend fun readAttachmentPreview(uri: Uri, label: String): String {
-        val isTextLike = label.endsWith(".txt", true) ||
-            label.endsWith(".md", true) ||
-            label.endsWith(".json", true) ||
-            label.endsWith(".csv", true) ||
-            label.endsWith(".log", true) ||
-            label.endsWith(".kt", true) ||
-            label.endsWith(".java", true) ||
-            label.endsWith(".py", true) ||
-            label.endsWith(".xml", true) ||
-            label.endsWith(".sql", true) ||
-            label.endsWith(".js", true) ||
-            label.endsWith(".ts", true)
-        if (!isTextLike) return ""
-        return readTextFromUri(uri).take(12_000)
+    private fun takeWords(text: String, maxWords: Int = MAX_PREVIEW_WORDS): String {
+        if (text.isBlank() || maxWords <= 0) return ""
+        val matcher = Regex("\\S+").findAll(text)
+        var count = 0
+        var endIdx = text.length
+        for (match in matcher) {
+            count++
+            if (count == maxWords) {
+                endIdx = match.range.last + 1
+                break
+            }
+        }
+        return text.substring(0, endIdx)
     }
 
-    private fun resolveSharedDisplayName(uri: Uri, mimeType: String?): String {
-        val queried = runCatching {
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+    suspend fun readAttachmentPreview(uri: Uri, label: String): String {
+        val isTextLike = isTextPreviewable(label, null)
+        if (!isTextLike) return ""
+        return takeWords(readTextFromUri(uri), MAX_PREVIEW_WORDS)
+    }
+
+    private fun formatByteSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.getDefault(), "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(java.util.Locale.getDefault(), "%.1f KB", bytes / 1024.0)
+        bytes > 0L -> "$bytes B"
+        else -> "unknown size"
+    }
+
+    private fun resolveSharedFileMeta(uri: Uri, mimeType: String?): Pair<String, Long> {
+        var name: String? = null
+        var size = -1L
+        runCatching {
+            app.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nIdx >= 0 && !c.isNull(nIdx)) name = c.getString(nIdx)
+                    if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
+                }
             }
-        }.getOrNull()
-        return queried?.takeIf { it.isNotBlank() }
+        }
+        val safeName = name?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: when {
                 mimeType?.startsWith("image/") == true -> "Shared Image"
@@ -566,59 +588,93 @@ class RavanViewModel(
                 mimeType?.startsWith("text/") == true -> "Shared Text File"
                 else -> "Shared File"
             }
+        return safeName to size
+    }
+
+    private fun isTextPreviewable(label: String, mimeType: String?): Boolean {
+        val textExt = listOf(".txt", ".md", ".json", ".csv", ".log", ".kt", ".java", ".py", ".xml", ".sql", ".js", ".ts")
+        if (textExt.any { label.endsWith(it, true) }) return true
+        return mimeType != null && (mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml")
     }
 
     /**
      * Handle Share-to-RAVAN (ACTION_SEND) from Chrome, WhatsApp, Files, Screenshots, etc.
-     * Prompts the user to choose any chat or project folder chat (waiting behind fingerprint lock when locked).
+     * Safely inspects metadata & bounded text previews (up to 6,000 words without loading large/binary files into RAM).
      */
     fun handleSharedContent(sharedText: String?, sharedUri: Uri?, mimeType: String?) {
         if (sharedText.isNullOrBlank() && sharedUri == null) return
 
         viewModelScope.launch {
-            val label = when {
-                sharedUri != null -> resolveSharedDisplayName(sharedUri, mimeType)
-                !sharedText.isNullOrBlank() -> "Shared Text"
-                else -> "Shared Item"
-            }
+            try {
+                val (label, fileSize) = withContext(Dispatchers.IO) {
+                    when {
+                        sharedUri != null -> resolveSharedFileMeta(sharedUri, mimeType)
+                        !sharedText.isNullOrBlank() -> "Shared Text" to sharedText.length.toLong()
+                        else -> "Shared Item" to -1L
+                    }
+                }
 
-            val loadedText = when {
-                !sharedText.isNullOrBlank() -> sharedText.take(64_000)
-                sharedUri != null -> readAttachmentPreview(sharedUri, label)
-                else -> ""
-            }
+                val isOversized = sharedUri != null && fileSize > MAX_SHARED_FILE_WARNING_BYTES
+                val canPreviewText = sharedUri != null && isTextPreviewable(label, mimeType)
+                val loadedText = when {
+                    !sharedText.isNullOrBlank() -> takeWords(sharedText, MAX_PREVIEW_WORDS)
+                    canPreviewText && sharedUri != null -> takeWords(readTextFromUri(sharedUri), MAX_PREVIEW_WORDS)
+                    else -> ""
+                }
 
-            val activeRun = _automationRun.value
-            val waitingForHandoff = activeRun?.steps?.any {
-                it.status == StepStatus.NEEDS_HANDOFF || it.status == StepStatus.NEEDS_PERMISSION
-            } == true
-            if (waitingForHandoff && loadedText.isNotBlank()) {
-                _pendingSharedResult.value = loadedText
-            }
+                val sizeLabel = if (fileSize > 0L) formatByteSize(fileSize) else null
+                val fallbackPreview = when {
+                    loadedText.isNotBlank() -> loadedText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120).orEmpty()
+                    sharedUri != null && isOversized -> "Large file (${sizeLabel ?: ">50 MB"}) — linked by reference without loading full content."
+                    sharedUri != null && mimeType?.startsWith("image/") == true -> "Image${sizeLabel?.let { " ($it)" }.orEmpty()} ready to attach."
+                    sharedUri != null && !canPreviewText -> "Unsupported preview format${sizeLabel?.let { " ($it)" }.orEmpty()} — linked by reference only."
+                    else -> ""
+                }
 
-            // Keep Live View source updated too, in case the user picks "Inspect in Live View"
-            _liveScreen.value = _liveScreen.value.copy(
-                sourceLabel = label,
-                sourceUri = sharedUri?.toString(),
-                extractedText = loadedText,
-                reply = null
-            )
+                val activeRun = _automationRun.value
+                val waitingForHandoff = activeRun?.steps?.any {
+                    it.status == StepStatus.NEEDS_HANDOFF || it.status == StepStatus.NEEDS_PERMISSION
+                } == true
+                if (waitingForHandoff && loadedText.isNotBlank()) {
+                    _pendingSharedResult.value = loadedText
+                }
 
-            repository.logActivity("saw", "Received shared content: $label (kept strictly local).")
+                _liveScreen.value = _liveScreen.value.copy(
+                    sourceLabel = label,
+                    sourceUri = sharedUri?.toString(),
+                    extractedText = loadedText,
+                    reply = null
+                )
 
-            _pendingShareRequest.value = PendingExternalShare(
-                text = loadedText.takeIf { it.isNotBlank() },
-                uri = sharedUri?.toString(),
-                mimeType = mimeType,
-                label = label,
-                preview = loadedText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120).orEmpty(),
-                hasWaitingTaskHandoff = waitingForHandoff && loadedText.isNotBlank()
-            )
+                repository.logActivity(
+                    "saw",
+                    "Received shared content: $label${sizeLabel?.let { " ($it)" }.orEmpty()} (kept strictly local)."
+                )
 
-            if (_isAppLocked.value) {
-                _hasPendingShare.value = true
-            } else {
-                notify("Choose a chat or folder chat for \"$label\".")
+                _pendingShareRequest.value = PendingExternalShare(
+                    text = loadedText.takeIf { it.isNotBlank() },
+                    uri = sharedUri?.toString(),
+                    mimeType = mimeType,
+                    label = label,
+                    preview = fallbackPreview,
+                    hasWaitingTaskHandoff = waitingForHandoff && loadedText.isNotBlank()
+                )
+
+                if (_isAppLocked.value) {
+                    _hasPendingShare.value = true
+                } else if (isOversized) {
+                    notify("Large file ($label • ${sizeLabel ?: ">50 MB"}): linked safely without loading into memory.")
+                } else if (sharedUri != null && !canPreviewText && mimeType?.startsWith("image/") != true) {
+                    notify("File type not previewable ($label) — you can still link it to a chat.")
+                } else {
+                    notify("Choose a chat or folder chat for \"$label\".")
+                }
+            } catch (_: SecurityException) {
+                notify("Can't read shared file (permission denied by source app).")
+            } catch (_: OutOfMemoryError) {
+                notify("Shared file is too large to preview safely.")
+            } catch (e: Exception) {
+                notify("Could not open shared item: ${e.localizedMessage ?: "unsupported file"}")
             }
         }
     }
@@ -748,13 +804,40 @@ class RavanViewModel(
         }
     }
 
+    private fun isLikelyBinary(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        var nulCount = 0
+        var controlCount = 0
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            if (v == 0) nulCount++
+            if (v < 0x09 || (v in 0x0E..0x1F && v != 0x1B)) controlCount++
+        }
+        return nulCount > 0 || controlCount > bytes.size / 10
+    }
+
     private suspend fun readTextFromUri(uri: Uri): String = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             app.contentResolver.openInputStream(uri)?.use { stream ->
-                val bytes = stream.readBytes().take(64_000).toByteArray()
-                String(bytes, Charsets.UTF_8)
+                val out = java.io.ByteArrayOutputStream(minOf(MAX_SHARED_TEXT_PREVIEW_BYTES, 16_384))
+                val buf = ByteArray(8192)
+                var remaining = MAX_SHARED_TEXT_PREVIEW_BYTES
+                while (remaining > 0) {
+                    val read = stream.read(buf, 0, minOf(buf.size, remaining))
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    remaining -= read
+                }
+                val bytes = out.toByteArray()
+                if (isLikelyBinary(bytes)) "" else String(bytes, Charsets.UTF_8)
             }.orEmpty()
-        }.getOrDefault("")
+        } catch (_: SecurityException) {
+            ""
+        } catch (_: OutOfMemoryError) {
+            ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     /**
@@ -1401,26 +1484,78 @@ class RavanViewModel(
         }
     }
 
-    fun importFileToProjectFolder(project: ProjectEntity, uri: Uri, displayName: String) {
+    fun linkFileToProjectFolder(project: ProjectEntity, uri: Uri, displayName: String) {
         viewModelScope.launch {
+            val isPersistent = runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }.isSuccess
+
+            val (mimeType, sizeBytes) = withContext(Dispatchers.IO) {
+                val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull()
+                var size = 0L
+                runCatching {
+                    app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (sIdx >= 0 && c.moveToFirst() && !c.isNull(sIdx)) size = c.getLong(sIdx)
+                    }
+                }
+                mime to size
+            }
+
             val res = withContext(Dispatchers.IO) {
-                ProjectFolderManager.importFile(app, project.name, uri, displayName)
+                ProjectFolderManager.linkFile(
+                    context = app,
+                    projectName = project.name,
+                    uri = uri,
+                    displayName = displayName,
+                    mimeType = mimeType,
+                    sizeBytes = sizeBytes,
+                    isPersistent = isPersistent
+                )
             }
             res.onSuccess { file ->
                 _projectFilesVersion.value += 1
-                repository.logActivity("saved", "Imported '${file.name}' into project folder '${project.name}'.")
-                notify("Stored '${file.name}' inside project folder.")
+                val accessLabel = if (isPersistent) "persistent access" else "temporary access"
+                repository.logActivity("saved", "Linked '${file.name}' (no copy • $accessLabel) to '${project.name}'.")
+                notify("Linked '${file.name}' (no copy • $accessLabel).")
             }.onFailure { err ->
-                notify(err.localizedMessage ?: "Could not import file into project folder.")
+                notify("Could not link file: ${err.localizedMessage ?: "encryption or access error"}")
             }
         }
     }
 
+    fun exportProjectZip(project: ProjectEntity, destinationUri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                ProjectFolderManager.exportProjectToZip(app, project, destinationUri)
+            }
+            res.onSuccess { count ->
+                repository.logActivity("did", "Downloaded project '${project.name}' as ZIP ($count file(s)).")
+                notify("Downloaded '${project.name}' ($count file(s) saved as ZIP).")
+            }.onFailure { err ->
+                notify("Download failed: ${err.localizedMessage ?: "unable to save ZIP"}")
+            }
+        }
+    }
+
+    fun importFileToProjectFolder(project: ProjectEntity, uri: Uri, displayName: String) {
+        linkFileToProjectFolder(project, uri, displayName)
+    }
+
     fun deleteFileFromProjectFolder(project: ProjectEntity, relativePath: String) {
         viewModelScope.launch {
+            val isLink = relativePath.startsWith("linked://")
             val ok = ProjectFolderManager.deleteFile(app, project.name, relativePath)
             _projectFilesVersion.value += 1
-            if (ok) notify("Deleted file from project folder.")
+            if (ok) {
+                notify(
+                    if (isLink) "Unlinked file (original file on your device was kept untouched)."
+                    else "Deleted file from project folder."
+                )
+            }
         }
     }
 
@@ -2253,11 +2388,16 @@ class RavanViewModel(
     }
 
     private suspend fun persistGsdState(state: GsdProjectState) = withContext(Dispatchers.IO) {
-        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_STATE, GsdWorkflowEngine.serializeStateMd(state))
-        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_ROADMAP, GsdWorkflowEngine.serializeRoadmapMd(state))
-        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_PLAN, GsdWorkflowEngine.serializePlanMd(state))
-        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_DECISIONS, GsdWorkflowEngine.serializeDecisionsMd(state))
-        ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_VERIFY, GsdWorkflowEngine.serializeVerifyMd(state))
+        val results = listOf(
+            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_STATE, GsdWorkflowEngine.serializeStateMd(state)),
+            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_ROADMAP, GsdWorkflowEngine.serializeRoadmapMd(state)),
+            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_PLAN, GsdWorkflowEngine.serializePlanMd(state)),
+            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_DECISIONS, GsdWorkflowEngine.serializeDecisionsMd(state)),
+            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_VERIFY, GsdWorkflowEngine.serializeVerifyMd(state))
+        )
+        if (results.any { it.isFailure }) {
+            notify("GSD state not saved (encryption failed).")
+        }
     }
 
     fun openProjectGsd(project: ProjectEntity) = viewModelScope.launch {
@@ -2504,13 +2644,16 @@ class RavanViewModel(
                     sourceFileNames = sourceNames,
                     modelOutput = modelOutput
                 )
-                withContext(Dispatchers.IO) {
+                val briefSave = withContext(Dispatchers.IO) {
                     ProjectFolderManager.writeGsdFile(
                         app,
                         targetProject.name,
                         GsdWorkflowEngine.FILE_EXECUTION_BRIEF,
                         briefMd
                     )
+                }
+                if (briefSave.isFailure) {
+                    notify("Execution brief not saved (encryption failed).")
                 }
 
                 // Log real brief / .gguf output into the project's chat thread
@@ -2809,6 +2952,10 @@ class RavanViewModel(
     }
 
     companion object {
+        const val MAX_PREVIEW_WORDS = 6_000 // 6,000-word preview limit for chats & shared text
+        const val MAX_SHARED_TEXT_PREVIEW_BYTES = 256_000 // 256 KB bounded read cap (fits 6,000 UTF-8 words)
+        const val MAX_SHARED_FILE_WARNING_BYTES = 50L * 1024L * 1024L // 50 MB reference-only warning notice
+
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as RavanApplication

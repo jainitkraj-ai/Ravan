@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -117,6 +118,7 @@ fun ProjectsScreen(
     onReadProjectFile: (ProjectEntity, String) -> String = { _, _ -> "" },
     onSaveProjectNote: (project: ProjectEntity, title: String, content: String) -> Unit = { _, _, _ -> },
     onImportProjectFile: (project: ProjectEntity, uri: Uri, displayName: String) -> Unit = { _, _, _ -> },
+    onDownloadProject: (project: ProjectEntity, destinationUri: Uri) -> Unit = { _, _ -> },
     onDeleteProjectFile: (project: ProjectEntity, relativePath: String) -> Unit = { _, _ -> },
     onApproveProposal: (ProjectProposalEntity) -> Unit,
     onRejectProposal: (Long) -> Unit,
@@ -131,6 +133,7 @@ fun ProjectsScreen(
     var addNoteProject by remember { mutableStateOf<ProjectEntity?>(null) }
     var previewFile by remember { mutableStateOf<Triple<ProjectEntity, String, String>?>(null) }
     var importTargetProject by remember { mutableStateOf<ProjectEntity?>(null) }
+    var downloadTargetProject by remember { mutableStateOf<ProjectEntity?>(null) }
 
     fun resolveDisplayName(uri: Uri): String {
         return runCatching {
@@ -148,6 +151,22 @@ fun ProjectsScreen(
         if (uri != null && target != null) {
             onImportProjectFile(target, uri, resolveDisplayName(uri))
         }
+    }
+
+    val downloadProjectLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri ->
+        val target = downloadTargetProject
+        downloadTargetProject = null
+        if (destUri != null && target != null) {
+            onDownloadProject(target, destUri)
+        }
+    }
+
+    fun startProjectDownload(proj: ProjectEntity) {
+        downloadTargetProject = proj
+        onBeforeSystemPicker()
+        downloadProjectLauncher.launch("${ProjectFolderManager.folderSlug(proj.name)}.zip")
     }
 
     val activeFolder = openFolderProject
@@ -190,6 +209,7 @@ fun ProjectsScreen(
                     onBeforeSystemPicker()
                     filePicker.launch(arrayOf("*/*"))
                 },
+                onDownloadProject = { startProjectDownload(latestProj) },
                 onEditProject = { editingProject = latestProj },
                 onSyncChats = { onRebuildProject(latestProj) },
                 onDeleteProject = {
@@ -366,6 +386,12 @@ fun ProjectsScreen(
                                     }
                                 }
                                 Row {
+                                    IconButton(
+                                        onClick = { startProjectDownload(proj) },
+                                        modifier = Modifier.testTag("download_project_${proj.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = "Download ${proj.name} as ZIP", tint = RavanCyan)
+                                    }
                                     IconButton(onClick = { editingProject = proj }) {
                                         Icon(Icons.Rounded.Edit, contentDescription = "Edit project", tint = RavanCyan)
                                     }
