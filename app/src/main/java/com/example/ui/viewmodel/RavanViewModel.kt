@@ -1548,13 +1548,19 @@ class RavanViewModel(
     fun deleteFileFromProjectFolder(project: ProjectEntity, relativePath: String) {
         viewModelScope.launch {
             val isLink = relativePath.startsWith("linked://")
-            val ok = ProjectFolderManager.deleteFile(app, project.name, relativePath)
-            _projectFilesVersion.value += 1
-            if (ok) {
-                notify(
-                    if (isLink) "Unlinked file (original file on your device was kept untouched)."
-                    else "Deleted file from project folder."
-                )
+            val res = withContext(Dispatchers.IO) {
+                ProjectFolderManager.deleteFile(app, project.name, relativePath)
+            }
+            res.onSuccess { ok ->
+                _projectFilesVersion.value += 1
+                if (ok) {
+                    notify(
+                        if (isLink) "Unlinked file (original file on your device was kept untouched)."
+                        else "Deleted file from project folder."
+                    )
+                }
+            }.onFailure { err ->
+                notify(err.localizedMessage ?: "Could not update linked files list. Nothing was overwritten.")
             }
         }
     }
@@ -2356,33 +2362,51 @@ class RavanViewModel(
 
     // --- Customized Offline GSD Core Workflow ---
 
+    private data class LoadedGsdState(
+        val state: GsdProjectState,
+        val shouldPersistSeed: Boolean
+    )
+
     fun getGsdBadgeForProject(project: ProjectEntity): String {
         _gsdBadges.value[project.id]?.let { return it }
         if (!ProjectFolderManager.hasGsdState(app, project.name)) return "Discuss"
-        val loaded = readGsdStateSync(project)
-        val label = loaded.badgeLabel
+        val loaded = readGsdStateSync(project).getOrElse { return "Unreadable" }
+        val label = loaded.state.badgeLabel
         _gsdBadges.value = _gsdBadges.value + (project.id to label)
         return label
     }
 
-    private fun readGsdStateSync(project: ProjectEntity): GsdProjectState {
-        return if (ProjectFolderManager.hasGsdState(app, project.name)) {
-            GsdWorkflowEngine.parseFromFiles(
-                projectId = project.id,
-                projectName = project.name,
-                stateMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_STATE),
-                roadmapMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_ROADMAP),
-                planMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_PLAN),
-                decisionsMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_DECISIONS),
-                verifyMd = ProjectFolderManager.readGsdFile(app, project.name, GsdWorkflowEngine.FILE_VERIFY)
+    private fun readGsdStateSync(project: ProjectEntity): Result<LoadedGsdState> = runCatching {
+        val stateMd = ProjectFolderManager.readGsdFileResult(app, project.name, GsdWorkflowEngine.FILE_STATE).getOrThrow()
+        val roadmapMd = ProjectFolderManager.readGsdFileResult(app, project.name, GsdWorkflowEngine.FILE_ROADMAP).getOrThrow()
+        val planMd = ProjectFolderManager.readGsdFileResult(app, project.name, GsdWorkflowEngine.FILE_PLAN).getOrThrow()
+        val decisionsMd = ProjectFolderManager.readGsdFileResult(app, project.name, GsdWorkflowEngine.FILE_DECISIONS).getOrThrow()
+        val verifyMd = ProjectFolderManager.readGsdFileResult(app, project.name, GsdWorkflowEngine.FILE_VERIFY).getOrThrow()
+
+        val allMissing = stateMd == null && roadmapMd == null && planMd == null && decisionsMd == null && verifyMd == null
+        if (allMissing) {
+            LoadedGsdState(
+                state = GsdWorkflowEngine.createSeedState(
+                    projectId = project.id,
+                    projectName = project.name,
+                    goal = project.goal,
+                    existingDecisions = project.decisions,
+                    existingNextSteps = project.nextSteps
+                ),
+                shouldPersistSeed = true
             )
         } else {
-            GsdWorkflowEngine.createSeedState(
-                projectId = project.id,
-                projectName = project.name,
-                goal = project.goal,
-                existingDecisions = project.decisions,
-                existingNextSteps = project.nextSteps
+            LoadedGsdState(
+                state = GsdWorkflowEngine.parseFromFiles(
+                    projectId = project.id,
+                    projectName = project.name,
+                    stateMd = stateMd.orEmpty(),
+                    roadmapMd = roadmapMd.orEmpty(),
+                    planMd = planMd.orEmpty(),
+                    decisionsMd = decisionsMd.orEmpty(),
+                    verifyMd = verifyMd.orEmpty()
+                ),
+                shouldPersistSeed = false
             )
         }
     }
@@ -2401,15 +2425,23 @@ class RavanViewModel(
     }
 
     fun openProjectGsd(project: ProjectEntity) = viewModelScope.launch {
-        val loaded = withContext(Dispatchers.IO) {
-            val state = readGsdStateSync(project)
-            persistGsdState(state)
-            state
+        val result = withContext(Dispatchers.IO) {
+            readGsdStateSync(project)
+        }
+        val loaded = result.getOrElse { err ->
+            notify(
+                err.localizedMessage
+                    ?: "Could not open GSD state because saved files could not be decrypted. Nothing was overwritten."
+            )
+            return@launch
+        }
+        if (loaded.shouldPersistSeed) {
+            persistGsdState(loaded.state)
         }
         lastGsdRagResult = null
-        _activeGsdState.value = loaded
-        _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(loaded, null)
-        _gsdBadges.value = _gsdBadges.value + (project.id to loaded.badgeLabel)
+        _activeGsdState.value = loaded.state
+        _activeGsdPacket.value = GsdWorkflowEngine.buildContextPacket(loaded.state, null)
+        _gsdBadges.value = _gsdBadges.value + (project.id to loaded.state.badgeLabel)
         _projectFilesVersion.value += 1
         refreshGsdRagPacket(silent = true)
     }
@@ -2521,7 +2553,7 @@ class RavanViewModel(
                     val existing = if (_activeGsdState.value?.projectId == targetProject.id) {
                         _activeGsdState.value!!
                     } else {
-                        readGsdStateSync(targetProject)
+                        readGsdStateSync(targetProject).getOrThrow().state
                     }
                     existing.copy(activePhase = GsdPhase.DISCUSS)
                 }
@@ -2689,7 +2721,9 @@ class RavanViewModel(
                 )
                 val gsdFilesPresent = withContext(Dispatchers.IO) {
                     gsdFileNames.count {
-                        ProjectFolderManager.readGsdFile(app, targetProject.name, it).isNotBlank()
+                        !ProjectFolderManager.readGsdFileResult(app, targetProject.name, it)
+                            .getOrThrow()
+                            .isNullOrBlank()
                     }
                 }
                 val secretHits = withContext(Dispatchers.Default) {

@@ -58,20 +58,33 @@ object EncryptedVaultHelper {
         }
     }
 
-    fun decrypt(payload: String): String {
-        if (!payload.startsWith("ENC1:")) return payload
+    /**
+     * Strict decryption that reports an error when an encrypted payload is truncated,
+     * corrupted, or cannot be decrypted with the current Keystore key.
+     * Use this whenever callers modify, save back, or export data so unreadable
+     * content is never silently replaced with placeholder text.
+     */
+    fun decryptStrict(payload: String): Result<String> {
+        if (!payload.startsWith("ENC1:")) return Result.success(payload)
         return try {
             val raw = Base64.decode(payload.removePrefix("ENC1:"), Base64.NO_WRAP)
-            if (raw.size <= IV_SIZE) return payload
+            if (raw.size <= IV_SIZE) {
+                return Result.failure(IllegalStateException("Encrypted data is incomplete or corrupted."))
+            }
             val iv = raw.copyOfRange(0, IV_SIZE)
             val cipherBytes = raw.copyOfRange(IV_SIZE, raw.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
-            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
-        } catch (_: Exception) {
-            "[Encrypted payload unavailable]"
+            Result.success(String(cipher.doFinal(cipherBytes), Charsets.UTF_8))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("Could not decrypt saved data.", e))
         }
     }
+
+    fun decrypt(payload: String): String =
+        decryptStrict(payload).getOrDefault(UNAVAILABLE_PLACEHOLDER)
+
+    const val UNAVAILABLE_PLACEHOLDER = "[Encrypted payload unavailable]"
 
     /**
      * Passphrase-protected AES-256-GCM backup encryption using PBKDF2WithHmacSHA256.

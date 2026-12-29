@@ -249,15 +249,47 @@ object ProjectFolderManager {
         target
     }
 
-    private fun readLinkedEntries(context: Context, projectName: String): List<LinkedFileEntry> {
+    private fun writeTextAtomically(target: File, text: String) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            tmp.writeText(text, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(text, Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
+    }
+
+    private fun readLinkedEntriesResult(context: Context, projectName: String): Result<List<LinkedFileEntry>> {
         val manifest = File(ensureProjectFolder(context, projectName), LINKED_MANIFEST_FILE)
-        if (!manifest.isFile) return emptyList()
+        if (!manifest.isFile) return Result.success(emptyList())
         return runCatching {
+            if (manifest.length() > MAX_GSD_FILE_BYTES) {
+                error("Linked files list is too large to read safely. Existing links were left unchanged.")
+            }
             val raw = manifest.inputStream().use { s ->
                 String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
             }
-            val json = EncryptedVaultHelper.decrypt(raw)
-            val arr = JSONArray(json)
+            val json = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
+                throw IllegalStateException(
+                    "Could not decrypt linked files list. Existing links were left unchanged.",
+                    err
+                )
+            }
+            if (json.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                error("Linked files list is unreadable. Existing links were left unchanged.")
+            }
+            val arr = try {
+                JSONArray(json)
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Linked files list is corrupted or unreadable. Existing links were left unchanged.",
+                    e
+                )
+            }
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -276,7 +308,7 @@ object ProjectFolderManager {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
     private fun writeLinkedEntries(context: Context, projectName: String, entries: List<LinkedFileEntry>): Result<Unit> =
@@ -298,7 +330,7 @@ object ProjectFolderManager {
             // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so URIs are never stored in plain text.
             val encrypted = EncryptedVaultHelper.encrypt(arr.toString())
             val manifest = File(ensureProjectFolder(context, projectName), LINKED_MANIFEST_FILE)
-            manifest.writeText(encrypted, Charsets.UTF_8)
+            writeTextAtomically(manifest, encrypted)
         }
 
     /**
@@ -317,7 +349,8 @@ object ProjectFolderManager {
         val uriString = uri.toString()
         require(uriString.isNotBlank()) { "Invalid file address." }
         val safeName = displayName.trim().ifBlank { "linked_file" }
-        val existing = readLinkedEntries(context, projectName)
+        // Fail closed: abort before writing if the existing link manifest cannot be decrypted or parsed.
+        val existing = readLinkedEntriesResult(context, projectName).getOrThrow()
         val existingMatch = existing.firstOrNull { it.uri == uriString }
         val entry = LinkedFileEntry(
             id = existingMatch?.id ?: UUID.randomUUID().toString(),
@@ -365,7 +398,7 @@ object ProjectFolderManager {
 
         projDir.listFiles()?.forEach { collect(it, "Details") }
         File(projDir, "gsd").listFiles()?.forEach { collect(it, "GSD State") }
-        readLinkedEntries(context, projectName).forEach { entry ->
+        readLinkedEntriesResult(context, projectName).getOrNull()?.forEach { entry ->
             result.add(
                 ProjectFolderFile(
                     relativePath = "$LINKED_PREFIX${entry.id}",
@@ -407,24 +440,42 @@ object ProjectFolderManager {
         val masked = SensitiveDataMasker.mask(content).sanitizedText
         // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so plain text is never written.
         val encrypted = EncryptedVaultHelper.encrypt(masked)
-        file.writeText(encrypted, Charsets.UTF_8)
+        writeTextAtomically(file, encrypted)
         file
     }
 
-    fun readGsdFile(
+    /**
+     * Strictly reads and decrypts a GSD file.
+     * Returns Result.success(null) if the file does not exist,
+     * Result.success(text) if decrypted cleanly, or
+     * Result.failure(...) if the file exists but cannot be read or decrypted.
+     */
+    fun readGsdFileResult(
         context: Context,
         projectName: String,
         fileName: String
-    ): String {
+    ): Result<String?> {
         val dir = ensureProjectFolder(context, projectName)
         val file = File(File(dir, "gsd"), fileName)
-        if (!file.isFile) return ""
+        if (!file.isFile) return Result.success(null)
         return runCatching {
+            if (file.length() > MAX_GSD_FILE_BYTES) {
+                error("Saved GSD file '$fileName' is too large to read safely. Nothing was overwritten.")
+            }
             val raw = file.inputStream().use { s ->
                 String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
             }
-            EncryptedVaultHelper.decrypt(raw)
-        }.getOrDefault("")
+            val decrypted = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
+                throw IllegalStateException(
+                    "Could not decrypt '$fileName'. Your saved file was left unchanged.",
+                    err
+                )
+            }
+            if (decrypted.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                error("Saved GSD file '$fileName' is unreadable. Nothing was overwritten.")
+            }
+            decrypted
+        }
     }
 
     fun hasGsdState(context: Context, projectName: String): Boolean {
@@ -435,7 +486,11 @@ object ProjectFolderManager {
     fun readFileText(context: Context, projectName: String, relativePath: String): String {
         if (relativePath.startsWith(LINKED_PREFIX)) {
             val id = relativePath.removePrefix(LINKED_PREFIX)
-            val entry = readLinkedEntries(context, projectName).firstOrNull { it.id == id } ?: return ""
+            val entries = readLinkedEntriesResult(context, projectName).getOrElse { err ->
+                return err.localizedMessage
+                    ?: "Could not decrypt linked files list. Existing links were left unchanged."
+            }
+            val entry = entries.firstOrNull { it.id == id } ?: return ""
             return try {
                 val uri = Uri.parse(entry.uri)
                 context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -460,34 +515,41 @@ object ProjectFolderManager {
             val gsdDir = File(projDir, "gsd").canonicalFile
             val isGsdFile = target.path.startsWith(gsdDir.path + File.separator)
             val limit = if (isGsdFile) MAX_GSD_FILE_BYTES else MAX_PREVIEW_BYTES
+            if (isGsdFile && target.length() > MAX_GSD_FILE_BYTES) {
+                return "Saved GSD file '${target.name}' is too large to read safely."
+            }
             val bytes = target.inputStream().use { s -> readBoundedBytes(s, limit) }
             val raw = String(bytes, Charsets.UTF_8)
             if (isGsdFile || raw.startsWith("ENC1:")) {
-                EncryptedVaultHelper.decrypt(raw)
+                EncryptedVaultHelper.decryptStrict(raw).getOrElse {
+                    "Could not decrypt '${target.name}'. The saved file was left unchanged."
+                }
             } else if (isLikelyBinary(bytes)) {
                 "Binary file (${formatByteSize(target.length())}) — text preview unavailable."
             } else {
                 raw
             }
-        }.getOrDefault("")
+        }.getOrElse { "Could not read '${target.name}'." }
     }
 
     /**
      * Deletes a local copy inside the project folder, OR unlinks a zero-copy linked file
      * without touching the user's original file on the device.
+     * Fails closed if the linked files manifest cannot be decrypted or parsed.
      */
-    fun deleteFile(context: Context, projectName: String, relativePath: String): Boolean {
+    fun deleteFile(context: Context, projectName: String, relativePath: String): Result<Boolean> = runCatching {
         if (relativePath.startsWith(LINKED_PREFIX)) {
             val id = relativePath.removePrefix(LINKED_PREFIX)
-            val existing = readLinkedEntries(context, projectName)
+            val existing = readLinkedEntriesResult(context, projectName).getOrThrow()
             val updated = existing.filterNot { it.id == id }
-            if (updated.size == existing.size) return false
-            return writeLinkedEntries(context, projectName, updated).isSuccess
+            if (updated.size == existing.size) return@runCatching false
+            writeLinkedEntries(context, projectName, updated).getOrThrow()
+            return@runCatching true
         }
         val projDir = ensureProjectFolder(context, projectName).canonicalFile
         val target = File(projDir, relativePath).canonicalFile
-        if (!target.path.startsWith(projDir.path + File.separator) || !target.isFile) return false
-        return target.delete()
+        if (!target.path.startsWith(projDir.path + File.separator) || !target.isFile) return@runCatching false
+        target.delete()
     }
 
     fun deleteProjectFolder(context: Context, projectName: String) {
@@ -543,12 +605,21 @@ object ProjectFolderManager {
 
                 File(projDir, "gsd").listFiles()?.sortedBy { it.name }?.forEach { file ->
                     if (!file.isFile) return@forEach
-                    val decrypted = runCatching {
-                        val raw = file.inputStream().use { s ->
-                            String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
-                        }
-                        EncryptedVaultHelper.decrypt(raw)
-                    }.getOrDefault("[Encrypted payload unavailable]")
+                    if (file.length() > MAX_GSD_FILE_BYTES) {
+                        error("Saved GSD file '${file.name}' is too large to export safely.")
+                    }
+                    val raw = file.inputStream().use { s ->
+                        String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
+                    }
+                    val decrypted = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
+                        throw IllegalStateException(
+                            "Could not decrypt '${file.name}' for export. Export aborted so nothing unreadable is included.",
+                            err
+                        )
+                    }
+                    if (decrypted.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                        error("Saved GSD file '${file.name}' is unreadable. Export aborted.")
+                    }
                     addTextEntry("gsd/${file.name}", decrypted)
                 }
 
@@ -560,7 +631,7 @@ object ProjectFolderManager {
                     if (file.isFile) addRawFile("chats/${file.name}", file)
                 }
 
-                val linkedEntries = readLinkedEntries(context, project.name)
+                val linkedEntries = readLinkedEntriesResult(context, project.name).getOrThrow()
                 if (linkedEntries.isNotEmpty()) {
                     val linkedReport = buildString {
                         appendLine("# Linked On-Device Files (${project.name})")
