@@ -908,9 +908,14 @@ class RavanViewModel(
             }
             is ParsedCommand.SetTheftPhrase -> {
                 viewModelScope.launch {
-                    repository.preferences.setTheftMode(true, parsed.phrase)
-                    repository.logActivity("security", "Theft mode enabled with custom phrase.")
-                    notify("Theft mode ON. Camera indicator always stays visible.")
+                    runCatching { repository.preferences.setTheftMode(true, parsed.phrase) }
+                        .onSuccess {
+                            repository.logActivity("security", "Theft mode enabled with custom phrase.")
+                            notify("Theft mode ON. Camera indicator always stays visible.")
+                        }
+                        .onFailure {
+                            notify("Theft mode not saved (encryption failed).")
+                        }
                 }
                 return
             }
@@ -2191,7 +2196,8 @@ class RavanViewModel(
     }
     fun setLockScreenCalls(on: Boolean) = viewModelScope.launch { repository.preferences.setLockScreenCalls(on) }
     fun setTheftMode(on: Boolean, phrase: String? = null) = viewModelScope.launch {
-        repository.preferences.setTheftMode(on, phrase)
+        runCatching { repository.preferences.setTheftMode(on, phrase) }
+            .onFailure { notify("Theft mode setting not saved (encryption failed).") }
     }
     fun setFingerprintLock(on: Boolean) = viewModelScope.launch {
         repository.preferences.setFingerprintLock(on)
@@ -2994,7 +3000,15 @@ class RavanViewModel(
 
     fun clearAllData() = viewModelScope.launch {
         repository.clearAllData()
+        repository.preferences.clearPinnedThreads()
+        withContext(Dispatchers.IO) {
+            ProjectFolderManager.deleteAllProjectFolders(app)
+        }
         _activeThreadId.value = null
+        _activeGsdState.value = null
+        _activeGsdPacket.value = null
+        _gsdBadges.value = emptyMap()
+        _projectFilesVersion.value += 1
         notify("All local RAVAN data cleared.")
     }
 

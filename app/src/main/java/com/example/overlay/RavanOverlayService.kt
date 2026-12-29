@@ -100,6 +100,7 @@ class RavanOverlayService : Service() {
     private var panelWidthPx: Int = 0
     private var panelHeightPx: Int = 0
     private var screenOffRegistered = false
+    private var isStopping = false
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var wakeLoopActive = false
@@ -136,7 +137,11 @@ class RavanOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            stopAllAndSelf("Floating panel stopped.")
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP -> {
                 stopAllAndSelf("Floating panel stopped.")
                 return START_NOT_STICKY
@@ -144,21 +149,24 @@ class RavanOverlayService : Service() {
             ACTION_EXPAND -> {
                 if (panelView != null || bubbleView != null) {
                     expandPanel("Panel opened")
+                } else {
+                    stopAllAndSelf("Floating panel stopped.")
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_UPDATE_WAKE -> {
                 intent.getStringExtra(EXTRA_WAKE_PHRASE)?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let {
                     wakePhrase = it
                 }
                 updateStatusLabel(if (wakeLoopActive) "Listening for \"$wakePhrase\"" else "Standby")
-                return START_STICKY
+                return START_NOT_STICKY
             }
-            ACTION_START, null -> {
-                intent?.getStringExtra(EXTRA_WAKE_PHRASE)?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let {
+            ACTION_START -> {
+                isStopping = false
+                intent.getStringExtra(EXTRA_WAKE_PHRASE)?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let {
                     wakePhrase = it
                 }
-                val startExpanded = intent?.getBooleanExtra(EXTRA_START_EXPANDED, true) ?: true
+                val startExpanded = intent.getBooleanExtra(EXTRA_START_EXPANDED, true)
                 val hasOverlayPerm = Settings.canDrawOverlays(this)
                 val hasMicPerm = ContextCompat.checkSelfPermission(
                     this,
@@ -167,12 +175,12 @@ class RavanOverlayService : Service() {
 
                 if (!hasOverlayPerm) {
                     OverlayStateHolder.setRunning(false, "Allow 'Display over other apps' first.")
-                    stopSelf()
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
                 if (!hasMicPerm) {
                     OverlayStateHolder.setRunning(false, "Allow Microphone permission first.")
-                    stopSelf()
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
 
@@ -188,8 +196,15 @@ class RavanOverlayService : Service() {
                     beginWakeLoop()
                 }
             }
+            else -> {
+                stopAllAndSelf("Floating panel stopped.")
+            }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopAllAndSelf("Floating panel paused due to Android background limit.")
     }
 
     private fun startForegroundSafe() {
@@ -983,7 +998,9 @@ class RavanOverlayService : Service() {
         screenOffRegistered = true
     }
 
-    private fun stopAllAndSelf(reason: String) {
+    private fun stopAllAndSelf(reason: String, callStopSelf: Boolean = true) {
+        if (isStopping) return
+        isStopping = true
         stopWakeLoop()
         disablePanelKeyboardFocus()
         removeViewSafe(panelView)
@@ -999,11 +1016,11 @@ class RavanOverlayService : Service() {
         }
         OverlayStateHolder.setRunning(false, reason)
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (callStopSelf) stopSelf()
     }
 
     override fun onDestroy() {
-        stopAllAndSelf("Floating panel stopped.")
+        stopAllAndSelf("Floating panel stopped.", callStopSelf = false)
         super.onDestroy()
     }
 

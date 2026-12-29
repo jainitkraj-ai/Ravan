@@ -10,10 +10,15 @@ import com.example.core.EncryptedVaultHelper
 import com.example.core.GsdWorkflowEngine
 import com.example.core.ProjectFolderManager
 import com.example.core.RavanBackgroundService
+import com.example.overlay.OverlayStateHolder
+import com.example.overlay.RavanOverlayService
+import com.example.screen.RavanScreenShareService
+import com.example.screen.ScreenShareStateHolder
 import com.example.data.ProjectEntity
 import com.example.data.RavanDatabase
 import com.example.data.RavanPreferences
 import com.example.data.RavanRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -432,5 +437,116 @@ class ProjectSecurityAndStorageTest {
         assertTrue(RavanBackgroundService.workState.value.isRunning)
         service.onTimeout(3, 1)
         assertFalse(RavanBackgroundService.workState.value.isRunning)
+    }
+
+    @Test
+    fun `legacy unhashed project folder is migrated and its files still open`() {
+        val projectName = "Legacy App"
+        val legacyDir = File(File(context.filesDir, "ravan_projects"), "Legacy_App")
+        val legacyNotes = File(legacyDir, "notes").apply { mkdirs() }
+        val legacyChats = File(legacyDir, "chats").apply { mkdirs() }
+        val legacyGsd = File(legacyDir, "gsd").apply { mkdirs() }
+        val hashedDir = File(File(context.filesDir, "ravan_projects"), ProjectFolderManager.folderSlug(projectName))
+
+        try {
+            // Ensure clean starting state
+            if (hashedDir.exists()) hashedDir.deleteRecursively()
+            val seedNote = "Old saved note from before folder rename"
+            File(legacyNotes, "plan.md").writeText(EncryptedVaultHelper.encrypt(seedNote), Charsets.UTF_8)
+            File(legacyChats, "chat_1_Old.txt").writeText(EncryptedVaultHelper.encrypt("Old chat turn"), Charsets.UTF_8)
+            File(legacyGsd, GsdWorkflowEngine.FILE_STATE).writeText(
+                EncryptedVaultHelper.encrypt("# GSD State: $projectName\nphase: PLAN\n"),
+                Charsets.UTF_8
+            )
+            File(legacyDir, "linked_files.json").writeText(
+                EncryptedVaultHelper.encrypt("""[{"id":"l1","name":"spec.pdf","uri":"content://docs/spec.pdf","mimeType":"application/pdf","sizeBytes":100,"addedAt":1,"isPersistent":true}]"""),
+                Charsets.UTF_8
+            )
+
+            assertTrue(legacyDir.isDirectory)
+            assertFalse(hashedDir.exists())
+
+            // First access via hasGsdState migrates legacy folder transparently
+            assertTrue(ProjectFolderManager.hasGsdState(context, projectName))
+            assertFalse(legacyDir.exists())
+            assertTrue(hashedDir.isDirectory)
+
+            // All saved notes, chats, GSD state, and links remain readable
+            assertEquals(seedNote, ProjectFolderManager.readFileText(context, projectName, "notes/plan.md"))
+            assertEquals("Old chat turn", ProjectFolderManager.readFileText(context, projectName, "chats/chat_1_Old.txt"))
+            assertTrue(
+                ProjectFolderManager.readGsdFileResult(context, projectName, GsdWorkflowEngine.FILE_STATE)
+                    .getOrThrow()!!
+                    .contains("phase: PLAN")
+            )
+            val listing = ProjectFolderManager.listFilesWithStatus(context, projectName)
+            assertNull(listing.linkedFilesError)
+            assertTrue(listing.files.any { it.isLinked && it.name == "spec.pdf" })
+        } finally {
+            if (legacyDir.exists()) legacyDir.deleteRecursively()
+            if (hashedDir.exists()) hashedDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `theft phrase is encrypted at rest and decrypted on read`() = runBlocking {
+        val prefs = RavanPreferences(context)
+        prefs.setTheftMode(true, "red falcon 42")
+
+        val state = prefs.settingsFlow.first()
+        assertTrue(state.theftModeEnabled)
+        assertEquals("red falcon 42", state.theftPhrase)
+
+        // Verify DataStore file does NOT contain the plaintext phrase
+        val dsDir = File(context.filesDir, "datastore")
+        val dsFile = dsDir.listFiles()?.firstOrNull { it.name.contains("ravan_settings") }
+        assertNotNull(dsFile)
+        val rawBytes = dsFile!!.readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(rawBytes.contains("red falcon 42"))
+        assertTrue(rawBytes.contains("ENC1:"))
+
+        // Changing key returns empty safely instead of crashing
+        EncryptedVaultHelper.setKeyForUnitTests(secondaryKey)
+        assertEquals("", prefs.settingsFlow.first().theftPhrase)
+        EncryptedVaultHelper.setKeyForUnitTests(primaryKey)
+    }
+
+    @Test
+    fun `backup rejects blank passphrase and deleteAllProjectFolders wipes disk folders`() {
+        val bundle = EncryptedVaultHelper.encryptBackup("""{"ok":true}""", "secret-pass-123")
+        assertTrue(EncryptedVaultHelper.decryptBackup(bundle, "   ").isFailure)
+
+        val proj = sampleProject("WipeMe")
+        ProjectFolderManager.saveNoteFile(context, proj.name, "note", "private").getOrThrow()
+        val folder = ProjectFolderManager.ensureProjectFolder(context, proj.name)
+        assertTrue(folder.isDirectory)
+
+        ProjectFolderManager.deleteAllProjectFolders(context)
+        assertFalse(folder.exists())
+    }
+
+    @Test
+    fun `overlay and screen share services return START_NOT_STICKY and handle null intent and timeout`() {
+        val overlayController = Robolectric.buildService(RavanOverlayService::class.java).create()
+        val overlayService = overlayController.get()
+        assertEquals(Service.START_NOT_STICKY, overlayService.onStartCommand(null, 0, 1))
+        assertFalse(OverlayStateHolder.isRunning.value)
+        assertEquals(
+            Service.START_NOT_STICKY,
+            overlayService.onStartCommand(
+                Intent(context, RavanOverlayService::class.java).setAction(RavanOverlayService.ACTION_EXPAND),
+                0,
+                2
+            )
+        )
+        overlayService.onTimeout(2, 1)
+        assertFalse(OverlayStateHolder.isRunning.value)
+
+        val shareController = Robolectric.buildService(RavanScreenShareService::class.java).create()
+        val shareService = shareController.get()
+        assertEquals(Service.START_NOT_STICKY, shareService.onStartCommand(null, 0, 1))
+        assertFalse(ScreenShareStateHolder.state.value.isSharing)
+        shareService.onTimeout(1, 1)
+        assertFalse(ScreenShareStateHolder.state.value.isSharing)
     }
 }

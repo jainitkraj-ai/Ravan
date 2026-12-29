@@ -64,6 +64,7 @@ object ProjectFolderManager {
     private const val MAX_GSD_FILE_BYTES = 2 * 1024 * 1024 // 2 MB encrypted GSD/manifest/note/chat cap
     private const val ENC_PREFIX = "ENC1:"
     private val chatWriteLock = Any()
+    private val projectDirLock = Any()
 
     private fun encryptWithinLimit(plainText: String, label: String): String {
         val encrypted = EncryptedVaultHelper.encrypt(plainText)
@@ -161,8 +162,29 @@ object ProjectFolderManager {
         return dir
     }
 
+    private fun legacyFolderSlug(projectName: String): String =
+        projectName.trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\s+"), "_")
+            .trim('_', '.')
+            .take(48)
+            .ifBlank { "Untitled_Project" }
+
+    /**
+     * Resolves the hashed project directory and transparently migrates any pre-hash
+     * legacy folder (`ravan_projects/<legacySlug>/`) on first access.
+     */
+    private fun projectDir(context: Context, projectName: String): File = synchronized(projectDirLock) {
+        val current = File(rootDir(context), folderSlug(projectName))
+        val legacy = File(rootDir(context), legacyFolderSlug(projectName))
+        if (legacy != current && !current.exists() && legacy.isDirectory) {
+            check(legacy.renameTo(current)) { "Could not move the old project folder." }
+        }
+        current
+    }
+
     fun ensureProjectFolder(context: Context, projectName: String): File {
-        val projDir = File(rootDir(context), folderSlug(projectName))
+        val projDir = projectDir(context, projectName)
         if (!projDir.exists()) projDir.mkdirs()
         File(projDir, "notes").apply { if (!exists()) mkdirs() }
         File(projDir, "chats").apply { if (!exists()) mkdirs() }
@@ -171,13 +193,11 @@ object ProjectFolderManager {
     }
 
     fun renameProjectFolder(context: Context, oldName: String, newName: String) {
-        val oldSlug = folderSlug(oldName)
-        val newSlug = folderSlug(newName)
-        if (oldSlug == newSlug) return
-        val oldDir = File(rootDir(context), oldSlug)
-        val newDir = File(rootDir(context), newSlug)
+        val oldDir = projectDir(context, oldName)
+        val newDir = projectDir(context, newName)
+        if (oldDir == newDir) return
         if (oldDir.exists() && !newDir.exists()) {
-            oldDir.renameTo(newDir)
+            check(oldDir.renameTo(newDir)) { "Could not rename the project folder." }
         } else {
             ensureProjectFolder(context, newName)
         }
@@ -552,7 +572,7 @@ object ProjectFolderManager {
     }
 
     fun hasGsdState(context: Context, projectName: String): Boolean {
-        val dir = File(File(rootDir(context), folderSlug(projectName)), "gsd")
+        val dir = File(projectDir(context, projectName), "gsd")
         return File(dir, GsdWorkflowEngine.FILE_STATE).isFile
     }
 
@@ -628,8 +648,17 @@ object ProjectFolderManager {
 
     fun deleteProjectFolder(context: Context, projectName: String) {
         runCatching {
-            val dir = File(rootDir(context), folderSlug(projectName))
+            val dir = projectDir(context, projectName)
             if (dir.exists()) dir.deleteRecursively()
+        }
+    }
+
+    fun deleteAllProjectFolders(context: Context) {
+        synchronized(projectDirLock) {
+            runCatching {
+                val root = File(context.filesDir, ROOT_DIR)
+                if (root.exists()) root.deleteRecursively()
+            }
         }
     }
 

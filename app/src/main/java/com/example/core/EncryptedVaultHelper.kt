@@ -112,6 +112,7 @@ object EncryptedVaultHelper {
     }
 
     fun decryptBackup(bundle: String, passphrase: String): Result<String> = runCatching {
+        require(passphrase.isNotBlank()) { "Backup passphrase is required." }
         require(bundle.startsWith("RAVAN_BACKUP_V1:")) { "Invalid backup format." }
         val raw = Base64.decode(bundle.removePrefix("RAVAN_BACKUP_V1:").trim(), Base64.NO_WRAP)
         require(raw.size > 16 + IV_SIZE) { "Corrupted backup bundle." }
@@ -126,7 +127,13 @@ object EncryptedVaultHelper {
 
     private fun deriveBackupKey(passphrase: String, salt: ByteArray): SecretKey {
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, 65536, 256)
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val passChars = passphrase.toCharArray()
+        val spec = PBEKeySpec(passChars, salt, 65536, 256)
+        return try {
+            SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        } finally {
+            spec.clearPassword()
+            passChars.fill('\u0000')
+        }
     }
 }

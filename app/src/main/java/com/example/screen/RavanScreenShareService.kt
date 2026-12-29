@@ -41,6 +41,7 @@ class RavanScreenShareService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var stopReceiverRegistered = false
+    private var isStopping = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -59,12 +60,17 @@ class RavanScreenShareService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            stopSharingAndSelf("Screen sharing stopped.")
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP -> {
                 stopSharingAndSelf("Screen sharing stopped by you.")
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                isStopping = false
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -75,7 +81,7 @@ class RavanScreenShareService : Service() {
 
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
                     ScreenShareStateHolder.markStopped("Screen capture permission was not granted.")
-                    stopSelf()
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
 
@@ -83,8 +89,15 @@ class RavanScreenShareService : Service() {
                 registerScreenOffWatcher()
                 beginProjection(resultCode, resultData)
             }
+            else -> {
+                stopSharingAndSelf("Screen sharing stopped.")
+            }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSharingAndSelf("Screen sharing paused due to Android background limit.")
     }
 
     private fun startForegroundWithNotification() {
@@ -180,7 +193,9 @@ class RavanScreenShareService : Service() {
         stopReceiverRegistered = true
     }
 
-    private fun stopSharingAndSelf(reason: String) {
+    private fun stopSharingAndSelf(reason: String, callStopSelf: Boolean = true) {
+        if (isStopping) return
+        isStopping = true
         ScreenShareStateHolder.registerCaptureCallback(null)
         try {
             if (stopReceiverRegistered) {
@@ -213,11 +228,11 @@ class RavanScreenShareService : Service() {
         captureHandler = null
         ScreenShareStateHolder.markStopped(reason)
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (callStopSelf) stopSelf()
     }
 
     override fun onDestroy() {
-        stopSharingAndSelf("Screen sharing stopped.")
+        stopSharingAndSelf("Screen sharing stopped.", callStopSelf = false)
         super.onDestroy()
     }
 

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.EncryptedVaultHelper
 import com.example.core.RavanLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -94,7 +95,9 @@ class RavanPreferences(private val context: Context) {
             wakePhrase = prefs[Keys.WAKE_PHRASE] ?: "hey dude",
             lockScreenCallsEnabled = prefs[Keys.LOCK_CALLS] ?: false,
             theftModeEnabled = prefs[Keys.THEFT_ENABLED] ?: false,
-            theftPhrase = prefs[Keys.THEFT_PHRASE] ?: "",
+            theftPhrase = prefs[Keys.THEFT_PHRASE]?.let { stored ->
+                if (stored.isBlank()) "" else EncryptedVaultHelper.decryptStrict(stored).getOrDefault("")
+            } ?: "",
             fingerprintLockEnabled = prefs[Keys.FINGERPRINT_LOCK] ?: true,
             language = lang,
             voiceAutoSpeak = prefs[Keys.VOICE_AUTO_SPEAK] ?: true,
@@ -170,9 +173,12 @@ class RavanPreferences(private val context: Context) {
     }
 
     suspend fun setTheftMode(enabled: Boolean, phrase: String? = null) {
+        val encryptedPhrase = phrase?.trim()?.lowercase()?.let { clean ->
+            if (clean.isEmpty()) "" else EncryptedVaultHelper.encrypt(clean)
+        }
         context.ravanPrefsStore.edit {
             it[Keys.THEFT_ENABLED] = enabled
-            if (phrase != null) it[Keys.THEFT_PHRASE] = phrase.trim().lowercase()
+            if (encryptedPhrase != null) it[Keys.THEFT_PHRASE] = encryptedPhrase
         }
     }
 
@@ -226,6 +232,12 @@ class RavanPreferences(private val context: Context) {
             if (current.remove(threadId.toString())) {
                 prefs[Keys.PINNED_THREAD_IDS] = current
             }
+        }
+    }
+
+    suspend fun clearPinnedThreads() {
+        context.ravanPrefsStore.edit { prefs ->
+            prefs.remove(Keys.PINNED_THREAD_IDS)
         }
     }
 

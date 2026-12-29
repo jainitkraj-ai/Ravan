@@ -244,14 +244,15 @@ class RavanRepository(
             onEncryptionFailure?.invoke("Note update not saved: encryption failed.")
             return false
         }
+        val cleanTitle = SensitiveDataMasker.mask(newTitle).sanitizedText.ifBlank { note.title }
         dao.updateMemoryNote(
             note.copy(
-                title = SensitiveDataMasker.mask(newTitle).sanitizedText.ifBlank { note.title },
+                title = cleanTitle,
                 content = encryptedBody,
                 updatedAt = System.currentTimeMillis()
             )
         )
-        logActivity("saved", "Updated memory note: $newTitle")
+        logActivity("saved", "Updated memory note: $cleanTitle")
         return true
     }
 
@@ -839,21 +840,23 @@ class RavanRepository(
         val arr = root.optJSONArray("memoryNotes") ?: JSONArray()
         var imported = 0
         for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            saveMemoryNote(
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = saveMemoryNote(
                 title = obj.optString("title", "Restored Note"),
                 content = obj.optString("content", ""),
                 category = obj.optString("category", "fact")
             )
+            check(id > 0L) { "Encryption failed while restoring memory notes." }
             imported++
         }
         val caArr = root.optJSONArray("customAnswers") ?: JSONArray()
         for (i in 0 until caArr.length()) {
-            val obj = caArr.getJSONObject(i)
-            saveCustomAnswer(
+            val obj = caArr.optJSONObject(i) ?: continue
+            val id = saveCustomAnswer(
                 query = obj.optString("query", "Restored Answer"),
                 body = obj.optString("body", "")
             )
+            check(id > 0L) { "Encryption failed while restoring custom answers." }
             imported++
         }
         logActivity("security", "Restored $imported record(s) from encrypted backup.")
