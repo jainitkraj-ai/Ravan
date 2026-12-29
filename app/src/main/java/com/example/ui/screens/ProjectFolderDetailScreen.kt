@@ -90,6 +90,8 @@ import com.example.ui.components.ravanHorizontalScrollbar
 import com.example.ui.components.ravanLazyVerticalScrollbar
 import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.RavanAmber
+import com.example.ui.theme.RavanAmberBg
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
 import com.example.ui.theme.RavanBorderGlow
@@ -116,6 +118,7 @@ fun ProjectFolderDetailScreen(
     project: ProjectEntity,
     projectThreads: List<ChatThreadEntity>,
     folderFiles: List<ProjectFolderFile>,
+    linkedFilesError: String? = null,
     gsdBadge: String,
     gsdAutoRunState: GsdAutoRunState = GsdAutoRunState(),
     onBack: () -> Unit,
@@ -611,6 +614,41 @@ fun ProjectFolderDetailScreen(
                                 color = RavanTextMuted,
                                 modifier = Modifier.padding(horizontal = 4.dp)
                             )
+                        }
+                    }
+                    if (linkedFilesError != null) {
+                        item {
+                            Surface(
+                                color = RavanAmberBg,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, RavanAmber.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth().testTag("linked_files_error_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LinkOff,
+                                        contentDescription = "Linked files unreadable",
+                                        tint = RavanAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Linked files couldn't be read",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = RavanAmber
+                                        )
+                                        Text(
+                                            text = linkedFilesError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RavanTextPrimary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     item {

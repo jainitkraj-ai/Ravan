@@ -572,6 +572,7 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                             onRunAutoGsd = { proj -> viewModel.runAutoGsd(proj) },
                             onStopAutoGsd = { viewModel.stopAutoGsd() },
                             onListProjectFiles = { viewModel.listProjectFiles(it) },
+                            onListProjectFilesWithStatus = { viewModel.listProjectFilesWithStatus(it) },
                             onReadProjectFile = { proj, rel -> viewModel.readProjectFile(proj, rel) },
                             onSaveProjectNote = { proj, title, body -> viewModel.saveNoteToProjectFolder(proj, title, body) },
                             onImportProjectFile = { proj, uri, name -> viewModel.linkFileToProjectFolder(proj, uri, name) },

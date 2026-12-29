@@ -38,6 +38,7 @@ import com.example.core.LocalModelRuntime
 import com.example.core.LocalRagEngine
 import com.example.core.ParsedCommand
 import com.example.core.ProjectFolderFile
+import com.example.core.ProjectFolderListing
 import com.example.core.ProjectFolderManager
 import com.example.core.RagQueryResult
 import com.example.core.RagSourceDocument
@@ -75,6 +76,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 data class LiveScreenSession(
@@ -1192,12 +1194,15 @@ class RavanViewModel(
                             sourceChatId = threadId
                         )
                         if (currentThreadProjectId != null && activeProject != null) {
-                            ProjectFolderManager.saveNoteFile(
+                            val noteSaveRes = ProjectFolderManager.saveNoteFile(
                                 app,
                                 activeProject.name,
                                 reply.suggestedMemoryTitle ?: "note_${System.currentTimeMillis()}",
                                 reply.suggestedMemoryContent
                             )
+                            if (noteSaveRes.isFailure) {
+                                notify(noteSaveRes.exceptionOrNull()?.localizedMessage ?: "Project note copy not saved (encryption failed).")
+                            }
                             _projectFilesVersion.value += 1
                         }
                     }
@@ -1214,7 +1219,7 @@ class RavanViewModel(
                             updateTitleIfFirst = isNewThread || isGenericThreadTitle(threadTitle)
                         )
                         if (msgId >= 0L && currentThreadProjectId != null && activeProject != null) {
-                            ProjectFolderManager.appendChatTurn(
+                            val chatCopyRes = ProjectFolderManager.appendChatTurn(
                                 context = app,
                                 projectName = activeProject.name,
                                 threadId = threadId,
@@ -1222,6 +1227,9 @@ class RavanViewModel(
                                 promptText = trimmed.ifBlank { "Attached: $attachmentName" },
                                 responseText = reply.text
                             )
+                            if (chatCopyRes.isFailure) {
+                                notify(chatCopyRes.exceptionOrNull()?.localizedMessage ?: "Project chat copy not updated (encryption failed).")
+                            }
                             _projectFilesVersion.value += 1
                         }
                         if (msgId >= 0L && reply.proposedProjectNote != null && activeProject != null) {
@@ -1565,9 +1573,12 @@ class RavanViewModel(
         }
     }
 
-    fun listProjectFiles(project: ProjectEntity): List<ProjectFolderFile> {
+    fun listProjectFiles(project: ProjectEntity): List<ProjectFolderFile> =
+        listProjectFilesWithStatus(project).files
+
+    fun listProjectFilesWithStatus(project: ProjectEntity): ProjectFolderListing {
         ProjectFolderManager.syncProjectDetails(app, project)
-        return ProjectFolderManager.listFiles(app, project.name)
+        return ProjectFolderManager.listFilesWithStatus(app, project.name)
     }
 
     fun readProjectFile(project: ProjectEntity, relativePath: String): String =
@@ -1983,7 +1994,7 @@ class RavanViewModel(
                 val projId = threadEntity?.projectId
                 val proj = projId?.let { id -> projects.value.firstOrNull { it.id == id } }
                 if (msgId >= 0L && proj != null) {
-                    ProjectFolderManager.appendChatTurn(
+                    val chatCopyRes = ProjectFolderManager.appendChatTurn(
                         context = app,
                         projectName = proj.name,
                         threadId = threadId,
@@ -1991,6 +2002,9 @@ class RavanViewModel(
                         promptText = cleanQuestion,
                         responseText = reply.text
                     )
+                    if (chatCopyRes.isFailure) {
+                        notify(chatCopyRes.exceptionOrNull()?.localizedMessage ?: "Project chat copy not updated (encryption failed).")
+                    }
                     _projectFilesVersion.value += 1
                 }
                 if (msgId >= 0L) {
@@ -2411,16 +2425,23 @@ class RavanViewModel(
         }
     }
 
+    private val gsdSaveMutex = Mutex()
+
     private suspend fun persistGsdState(state: GsdProjectState) = withContext(Dispatchers.IO) {
-        val results = listOf(
-            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_STATE, GsdWorkflowEngine.serializeStateMd(state)),
-            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_ROADMAP, GsdWorkflowEngine.serializeRoadmapMd(state)),
-            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_PLAN, GsdWorkflowEngine.serializePlanMd(state)),
-            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_DECISIONS, GsdWorkflowEngine.serializeDecisionsMd(state)),
-            ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_VERIFY, GsdWorkflowEngine.serializeVerifyMd(state))
-        )
-        if (results.any { it.isFailure }) {
-            notify("GSD state not saved (encryption failed).")
+        gsdSaveMutex.lock()
+        try {
+            val results = listOf(
+                ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_STATE, GsdWorkflowEngine.serializeStateMd(state)),
+                ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_ROADMAP, GsdWorkflowEngine.serializeRoadmapMd(state)),
+                ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_PLAN, GsdWorkflowEngine.serializePlanMd(state)),
+                ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_DECISIONS, GsdWorkflowEngine.serializeDecisionsMd(state)),
+                ProjectFolderManager.writeGsdFile(app, state.projectName, GsdWorkflowEngine.FILE_VERIFY, GsdWorkflowEngine.serializeVerifyMd(state))
+            )
+            if (results.any { it.isFailure }) {
+                notify("GSD state not saved (encryption failed).")
+            }
+        } finally {
+            gsdSaveMutex.unlock()
         }
     }
 

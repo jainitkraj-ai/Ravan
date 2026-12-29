@@ -24,7 +24,15 @@ object EncryptedVaultHelper {
     private const val IV_SIZE = 12
     private const val TAG_LENGTH_BITS = 128
 
+    @Volatile
+    private var testSecretKey: SecretKey? = null
+
+    internal fun setKeyForUnitTests(key: SecretKey?) {
+        testSecretKey = key
+    }
+
     private fun getOrCreateKey(): SecretKey {
+        testSecretKey?.let { return it }
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing

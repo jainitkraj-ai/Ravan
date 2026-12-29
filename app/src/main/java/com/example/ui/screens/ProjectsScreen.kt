@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.GsdAutoRunState
 import com.example.core.ProjectFolderFile
+import com.example.core.ProjectFolderListing
 import com.example.core.ProjectFolderManager
 import com.example.core.RavanStatus
 import com.example.data.ChatThreadEntity
@@ -115,6 +116,9 @@ fun ProjectsScreen(
     onRunAutoGsd: (project: ProjectEntity) -> Unit = {},
     onStopAutoGsd: () -> Unit = {},
     onListProjectFiles: (ProjectEntity) -> List<ProjectFolderFile> = { emptyList() },
+    onListProjectFilesWithStatus: (ProjectEntity) -> ProjectFolderListing = {
+        ProjectFolderListing(files = onListProjectFiles(it))
+    },
     onReadProjectFile: (ProjectEntity, String) -> String = { _, _ -> "" },
     onSaveProjectNote: (project: ProjectEntity, title: String, content: String) -> Unit = { _, _, _ -> },
     onImportProjectFile: (project: ProjectEntity, uri: Uri, displayName: String) -> Unit = { _, _, _ -> },
@@ -173,8 +177,8 @@ fun ProjectsScreen(
     Box(modifier = modifier.fillMaxSize()) {
         if (activeFolder != null) {
             val latestProj = projects.firstOrNull { it.id == activeFolder.id } ?: activeFolder
-            val folderFiles = remember(latestProj.id, latestProj.name, latestProj.updatedAt, filesVersion) {
-                onListProjectFiles(latestProj)
+            val folderListing = remember(latestProj.id, latestProj.name, latestProj.updatedAt, filesVersion) {
+                onListProjectFilesWithStatus(latestProj)
             }
             val projectThreads = remember(threads, latestProj.id) {
                 threads.filter { it.projectId == latestProj.id }
@@ -185,7 +189,8 @@ fun ProjectsScreen(
             ProjectFolderDetailScreen(
                 project = latestProj,
                 projectThreads = projectThreads,
-                folderFiles = folderFiles,
+                folderFiles = folderListing.files,
+                linkedFilesError = folderListing.linkedFilesError,
                 gsdBadge = gsdBadge,
                 gsdAutoRunState = gsdAutoRunState,
                 onBack = { openFolderProject = null },
@@ -339,9 +344,10 @@ fun ProjectsScreen(
                 }
 
                 items(projects, key = { it.id }) { proj ->
-                    val projectFiles = remember(proj.id, proj.name, proj.updatedAt, filesVersion) {
-                        onListProjectFiles(proj)
+                    val projectListing = remember(proj.id, proj.name, proj.updatedAt, filesVersion) {
+                        onListProjectFilesWithStatus(proj)
                     }
+                    val projectFiles = projectListing.files
                     val projectThreads = remember(threads, proj.id) {
                         threads.filter { it.projectId == proj.id }
                     }
@@ -398,6 +404,22 @@ fun ProjectsScreen(
                                     IconButton(onClick = { onDeleteProject(proj.id) }) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete project", tint = RavanTextMuted)
                                     }
+                                }
+                            }
+
+                            if (projectListing.linkedFilesError != null) {
+                                Surface(
+                                    color = RavanAmberBg,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RavanAmber.copy(alpha = 0.55f)),
+                                    modifier = Modifier.fillMaxWidth().testTag("project_links_error_${proj.id}")
+                                ) {
+                                    Text(
+                                        text = "Linked files couldn't be read — nothing was deleted or overwritten.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RavanAmber,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
                                 }
                             }
 

@@ -27,6 +27,11 @@ data class ProjectFolderFile(
     val isPersistent: Boolean = true
 )
 
+data class ProjectFolderListing(
+    val files: List<ProjectFolderFile>,
+    val linkedFilesError: String? = null
+)
+
 private data class LinkedFileEntry(
     val id: String,
     val name: String,
@@ -55,7 +60,25 @@ object ProjectFolderManager {
     private const val LINKED_MANIFEST_FILE = "linked_files.json"
     private const val LINKED_PREFIX = "linked://"
     private const val MAX_PREVIEW_BYTES = 256_000 // 256 KB bounded preview cap (fits 6,000 UTF-8 words)
-    private const val MAX_GSD_FILE_BYTES = 2 * 1024 * 1024 // 2 MB encrypted GSD/manifest cap
+    private const val MAX_GSD_FILE_BYTES = 2 * 1024 * 1024 // 2 MB encrypted GSD/manifest/note/chat cap
+    private const val ENC_PREFIX = "ENC1:"
+    private val chatWriteLock = Any()
+
+    private fun startsWithEncryptedPrefix(file: File): Boolean {
+        if (!file.isFile || file.length() < ENC_PREFIX.length) return false
+        return runCatching {
+            val header = ByteArray(ENC_PREFIX.length)
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < header.size) {
+                    val read = input.read(header, offset, header.size - offset)
+                    if (read <= 0) return false
+                    offset += read
+                }
+            }
+            String(header, Charsets.UTF_8) == ENC_PREFIX
+        }.getOrDefault(false)
+    }
 
     private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream(minOf(maxBytes, 16_384))
@@ -182,7 +205,9 @@ object ProjectFolderManager {
         val finalName = if (base.contains('.')) base else "$base.md"
         val file = File(notesDir, finalName)
         val masked = SensitiveDataMasker.mask(content).sanitizedText
-        file.writeText(masked)
+        // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so notes are never written in plain text.
+        val encrypted = EncryptedVaultHelper.encrypt(masked)
+        writeTextAtomically(file, encrypted)
         file
     }
 
@@ -193,23 +218,46 @@ object ProjectFolderManager {
         threadTitle: String,
         promptText: String,
         responseText: String
-    ) {
-        runCatching {
+    ): Result<Unit> = runCatching {
+        synchronized(chatWriteLock) {
             val dir = ensureProjectFolder(context, projectName)
             val chatsDir = File(dir, "chats").apply { if (!exists()) mkdirs() }
             val safeTitle = folderSlug(threadTitle).take(28)
             val file = File(chatsDir, "chat_${threadId}_$safeTitle.txt")
             val target = chatsDir.listFiles()?.firstOrNull { it.name.startsWith("chat_${threadId}_") } ?: file
+            val existingText = if (target.isFile) {
+                if (target.length() > MAX_GSD_FILE_BYTES) {
+                    error("Saved chat copy '${target.name}' is too large to update safely. Nothing was overwritten.")
+                }
+                val raw = target.inputStream().use { s ->
+                    String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
+                }
+                val decrypted = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
+                    throw IllegalStateException(
+                        "Could not decrypt chat copy '${target.name}'. Nothing was overwritten.",
+                        err
+                    )
+                }
+                if (decrypted.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                    error("Saved chat copy '${target.name}' is unreadable. Nothing was overwritten.")
+                }
+                decrypted
+            } else {
+                ""
+            }
             val stamp = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
             val safePrompt = SensitiveDataMasker.mask(promptText).sanitizedText
             val safeResp = SensitiveDataMasker.mask(responseText).sanitizedText
             val block = buildString {
+                if (existingText.isNotEmpty()) append(existingText)
                 append("[$stamp]\n")
                 if (safePrompt.isNotBlank()) append("You: $safePrompt\n")
                 if (safeResp.isNotBlank()) append("RAVAN: $safeResp\n")
                 append("\n")
             }
-            target.appendText(block)
+            // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so chat copies are never written in plain text.
+            val encrypted = EncryptedVaultHelper.encrypt(block)
+            writeTextAtomically(target, encrypted)
         }
     }
 
@@ -250,7 +298,7 @@ object ProjectFolderManager {
     }
 
     private fun writeTextAtomically(target: File, text: String) {
-        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
         try {
             tmp.writeText(text, Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
@@ -376,12 +424,16 @@ object ProjectFolderManager {
         )
     }
 
-    fun listFiles(context: Context, projectName: String): List<ProjectFolderFile> {
+    fun listFiles(context: Context, projectName: String): List<ProjectFolderFile> =
+        listFilesWithStatus(context, projectName).files
+
+    fun listFilesWithStatus(context: Context, projectName: String): ProjectFolderListing {
         val projDir = ensureProjectFolder(context, projectName)
         val result = mutableListOf<ProjectFolderFile>()
 
         fun collect(file: File, group: String) {
             if (!file.isFile) return
+            if (file.name.endsWith(".tmp")) return
             if (group == "Details" && file.name == LINKED_MANIFEST_FILE) return
             val rel = file.relativeTo(projDir).path.replace('\\', '/')
             result.add(
@@ -398,7 +450,11 @@ object ProjectFolderManager {
 
         projDir.listFiles()?.forEach { collect(it, "Details") }
         File(projDir, "gsd").listFiles()?.forEach { collect(it, "GSD State") }
-        readLinkedEntriesResult(context, projectName).getOrNull()?.forEach { entry ->
+        val linkedRes = readLinkedEntriesResult(context, projectName)
+        val linkedError = linkedRes.exceptionOrNull()?.let { err ->
+            err.localizedMessage ?: "Could not read linked files list. Existing links were left unchanged."
+        }
+        linkedRes.getOrNull()?.forEach { entry ->
             result.add(
                 ProjectFolderFile(
                     relativePath = "$LINKED_PREFIX${entry.id}",
@@ -416,7 +472,7 @@ object ProjectFolderManager {
         File(projDir, "notes").listFiles()?.forEach { collect(it, "Notes & Files") }
         File(projDir, "chats").listFiles()?.forEach { collect(it, "Project Chats") }
 
-        return result.sortedWith(compareBy<ProjectFolderFile> {
+        val sorted = result.sortedWith(compareBy<ProjectFolderFile> {
             when (it.folderGroup) {
                 "Details" -> 0
                 "GSD State" -> 1
@@ -425,6 +481,7 @@ object ProjectFolderManager {
                 else -> 4
             }
         }.thenByDescending { it.lastModified })
+        return ProjectFolderListing(files = sorted, linkedFilesError = linkedError)
     }
 
     fun writeGsdFile(
@@ -514,13 +571,14 @@ object ProjectFolderManager {
         return runCatching {
             val gsdDir = File(projDir, "gsd").canonicalFile
             val isGsdFile = target.path.startsWith(gsdDir.path + File.separator)
-            val limit = if (isGsdFile) MAX_GSD_FILE_BYTES else MAX_PREVIEW_BYTES
-            if (isGsdFile && target.length() > MAX_GSD_FILE_BYTES) {
-                return "Saved GSD file '${target.name}' is too large to read safely."
+            val isEncryptedPayload = isGsdFile || startsWithEncryptedPrefix(target)
+            val limit = if (isEncryptedPayload) MAX_GSD_FILE_BYTES else MAX_PREVIEW_BYTES
+            if (isEncryptedPayload && target.length() > MAX_GSD_FILE_BYTES) {
+                return "Saved file '${target.name}' is too large to decrypt and preview safely."
             }
             val bytes = target.inputStream().use { s -> readBoundedBytes(s, limit) }
             val raw = String(bytes, Charsets.UTF_8)
-            if (isGsdFile || raw.startsWith("ENC1:")) {
+            if (isEncryptedPayload) {
                 EncryptedVaultHelper.decryptStrict(raw).getOrElse {
                     "Could not decrypt '${target.name}'. The saved file was left unchanged."
                 }
@@ -604,7 +662,7 @@ object ProjectFolderManager {
                 }
 
                 File(projDir, "gsd").listFiles()?.sortedBy { it.name }?.forEach { file ->
-                    if (!file.isFile) return@forEach
+                    if (!file.isFile || file.name.endsWith(".tmp")) return@forEach
                     if (file.length() > MAX_GSD_FILE_BYTES) {
                         error("Saved GSD file '${file.name}' is too large to export safely.")
                     }
@@ -623,12 +681,39 @@ object ProjectFolderManager {
                     addTextEntry("gsd/${file.name}", decrypted)
                 }
 
+                fun addMaybeEncryptedFile(entryName: String, file: File) {
+                    if (startsWithEncryptedPrefix(file)) {
+                        if (file.length() > MAX_GSD_FILE_BYTES) {
+                            error("Saved file '${file.name}' is too large to decrypt for export.")
+                        }
+                        val raw = file.inputStream().use { s ->
+                            String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
+                        }
+                        val decrypted = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
+                            throw IllegalStateException(
+                                "Could not decrypt '${file.name}' for export. Export aborted so nothing unreadable is included.",
+                                err
+                            )
+                        }
+                        if (decrypted.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                            error("Saved file '${file.name}' is unreadable. Export aborted.")
+                        }
+                        addTextEntry(entryName, decrypted)
+                    } else {
+                        addRawFile(entryName, file)
+                    }
+                }
+
                 File(projDir, "notes").listFiles()?.sortedBy { it.name }?.forEach { file ->
-                    if (file.isFile) addRawFile("notes/${file.name}", file)
+                    if (file.isFile && !file.name.endsWith(".tmp")) {
+                        addMaybeEncryptedFile("notes/${file.name}", file)
+                    }
                 }
 
                 File(projDir, "chats").listFiles()?.sortedBy { it.name }?.forEach { file ->
-                    if (file.isFile) addRawFile("chats/${file.name}", file)
+                    if (file.isFile && !file.name.endsWith(".tmp")) {
+                        addMaybeEncryptedFile("chats/${file.name}", file)
+                    }
                 }
 
                 val linkedEntries = readLinkedEntriesResult(context, project.name).getOrThrow()
