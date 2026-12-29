@@ -41,12 +41,14 @@ class RavanBackgroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            // Android restarted the service with no pending task; stop immediately so no WakeLock is held.
+            stopAndClear(startId)
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP -> {
-                releaseWakeLock()
-                _workState.value = BackgroundWorkState()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopAndClear(startId)
                 return START_NOT_STICKY
             }
             ACTION_COMPLETE -> {
@@ -56,14 +58,14 @@ class RavanBackgroundService : Service() {
                 _workState.value = BackgroundWorkState()
                 RavanNotifier.notifyCompleted(this, title, summary)
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
-            ACTION_START_OR_UPDATE, null -> {
-                val title = intent?.getStringExtra(EXTRA_TITLE) ?: "RAVAN Running in Background"
-                val detail = intent?.getStringExtra(EXTRA_DETAIL) ?: "Working locally with screen off or across apps."
-                val externalApp = intent?.getStringExtra(EXTRA_EXTERNAL_APP)
-                val keepAwake = intent?.getBooleanExtra(EXTRA_KEEP_AWAKE, true) ?: true
+            ACTION_START_OR_UPDATE -> {
+                val title = intent.getStringExtra(EXTRA_TITLE) ?: "RAVAN Running in Background"
+                val detail = intent.getStringExtra(EXTRA_DETAIL) ?: "Working locally with screen off or across apps."
+                val externalApp = intent.getStringExtra(EXTRA_EXTERNAL_APP)
+                val keepAwake = intent.getBooleanExtra(EXTRA_KEEP_AWAKE, true)
 
                 _workState.value = BackgroundWorkState(
                     isRunning = true,
@@ -73,10 +75,33 @@ class RavanBackgroundService : Service() {
                 )
                 if (keepAwake) acquireWakeLock() else releaseWakeLock()
                 startForegroundCompat(buildNotification(title, detail))
-                return START_STICKY
+                return START_NOT_STICKY
             }
-            else -> return START_NOT_STICKY
+            else -> {
+                stopAndClear(startId)
+                return START_NOT_STICKY
+            }
         }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ dataSync foreground service limit reached: release WakeLock and stop cleanly to avoid crash.
+        releaseWakeLock()
+        _workState.value = BackgroundWorkState()
+        RavanNotifier.notifyCompleted(
+            this,
+            "RAVAN Background Work Paused",
+            "Android's background time limit was reached. Open RAVAN to resume."
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    private fun stopAndClear(startId: Int) {
+        releaseWakeLock()
+        _workState.value = BackgroundWorkState()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

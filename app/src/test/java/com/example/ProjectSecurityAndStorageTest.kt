@@ -1,21 +1,31 @@
 package com.example
 
+import android.app.Service
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.EncryptedVaultHelper
 import com.example.core.GsdWorkflowEngine
 import com.example.core.ProjectFolderManager
+import com.example.core.RavanBackgroundService
 import com.example.data.ProjectEntity
+import com.example.data.RavanDatabase
+import com.example.data.RavanPreferences
+import com.example.data.RavanRepository
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -298,11 +308,19 @@ class ProjectSecurityAndStorageTest {
             }
 
             assertTrue(entries.keys.none { it.endsWith(".tmp") })
+            val detailsText = entries.entries.first { it.key.endsWith("/project_details.md") }.value
             val stateText = entries.entries.first { it.key.endsWith("/gsd/${GsdWorkflowEngine.FILE_STATE}") }.value
             val planText = entries.entries.first { it.key.endsWith("/gsd/${GsdWorkflowEngine.FILE_PLAN}") }.value
             val noteText = entries.entries.first { it.key.contains("/notes/") }.value
             val chatText = entries.entries.first { it.key.contains("/chats/") }.value
             val linkedText = entries.entries.first { it.key.endsWith("/linked_files.txt") }.value
+
+            // Verify project_details.md is encrypted on disk and decrypted in ZIP
+            val diskDetails = File(ProjectFolderManager.ensureProjectFolder(context, project.name), "project_details.md")
+                .readText(Charsets.UTF_8)
+            assertTrue(diskDetails.startsWith("ENC1:"))
+            assertFalse(detailsText.startsWith("ENC1:"))
+            assertTrue(detailsText.contains(project.name))
 
             assertFalse(stateText.startsWith("ENC1:"))
             assertTrue(stateText.contains("# GSD State: ${project.name}"))
@@ -321,5 +339,98 @@ class ProjectSecurityAndStorageTest {
         } finally {
             zipFile.delete()
         }
+    }
+
+    @Test
+    fun `oversized notes and chat copies are rejected before exceeding 2 MB encrypted limit`() {
+        val project = sampleProject()
+        val oversized = "A".repeat(1_700_000) // > 2 MB after Base64 + ENC1 overhead
+
+        val noteRes = ProjectFolderManager.saveNoteFile(context, project.name, "TooBig", oversized)
+        assertTrue(noteRes.isFailure)
+
+        assertTrue(
+            ProjectFolderManager.appendChatTurn(context, project.name, 99L, "SizeChat", "Small", "Reply").isSuccess
+        )
+        val chatFile = ProjectFolderManager.listFiles(context, project.name)
+            .first { it.folderGroup == "Project Chats" }
+        val diskChat = File(ProjectFolderManager.ensureProjectFolder(context, project.name), chatFile.relativePath)
+        val originalCipher = diskChat.readText(Charsets.UTF_8)
+
+        val oversizedAppend = ProjectFolderManager.appendChatTurn(
+            context, project.name, 99L, "SizeChat", oversized, "Too large"
+        )
+        assertTrue(oversizedAppend.isFailure)
+        assertEquals(originalCipher, diskChat.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `similar project names map to distinct folders`() {
+        val slugSpace = ProjectFolderManager.folderSlug("My App")
+        val slugSlash = ProjectFolderManager.folderSlug("My/App")
+        val slugUnderscore = ProjectFolderManager.folderSlug("My_App")
+
+        assertNotEquals(slugSpace, slugSlash)
+        assertNotEquals(slugSpace, slugUnderscore)
+        assertNotEquals(slugSlash, slugUnderscore)
+
+        try {
+            ProjectFolderManager.saveNoteFile(context, "My App", "Note", "Space folder").getOrThrow()
+            ProjectFolderManager.saveNoteFile(context, "My/App", "Note", "Slash folder").getOrThrow()
+
+            assertEquals("Space folder", ProjectFolderManager.readFileText(context, "My App", "notes/Note.md"))
+            assertEquals("Slash folder", ProjectFolderManager.readFileText(context, "My/App", "notes/Note.md"))
+        } finally {
+            ProjectFolderManager.deleteProjectFolder(context, "My App")
+            ProjectFolderManager.deleteProjectFolder(context, "My/App")
+        }
+    }
+
+    @Test
+    fun `encrypted backup fails closed when a note or custom answer cannot be decrypted`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, RavanDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = RavanRepository(db.ravanDao(), RavanPreferences(context))
+            assertTrue(repo.saveMemoryNote("Note A", "Readable secret", "fact") > 0L)
+            assertTrue(repo.saveCustomAnswer("where keys", "In my drawer") > 0L)
+
+            // Succeeds cleanly when everything decrypts
+            val okBackup = repo.exportEncryptedBackup("strong-pass-123")
+            assertTrue(okBackup.isSuccess)
+
+            // Fails closed when key cannot decrypt saved note
+            EncryptedVaultHelper.setKeyForUnitTests(secondaryKey)
+            val failedBackup = repo.exportEncryptedBackup("strong-pass-123")
+            assertTrue(failedBackup.isFailure)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `background service returns START_NOT_STICKY and stops on null restart intent`() {
+        val controller = Robolectric.buildService(RavanBackgroundService::class.java).create()
+        val service = controller.get()
+
+        val startIntent = Intent(context, RavanBackgroundService::class.java).apply {
+            action = "com.example.ravan.BG_START_OR_UPDATE"
+            putExtra("extra_title", "Test Task")
+            putExtra("extra_detail", "Running test")
+            putExtra("extra_keep_awake", false)
+        }
+        val startResult = service.onStartCommand(startIntent, 0, 1)
+        assertEquals(Service.START_NOT_STICKY, startResult)
+        assertTrue(RavanBackgroundService.workState.value.isRunning)
+
+        val nullResult = service.onStartCommand(null, 0, 2)
+        assertEquals(Service.START_NOT_STICKY, nullResult)
+        assertFalse(RavanBackgroundService.workState.value.isRunning)
+
+        service.onStartCommand(startIntent, 0, 3)
+        assertTrue(RavanBackgroundService.workState.value.isRunning)
+        service.onTimeout(3, 1)
+        assertFalse(RavanBackgroundService.workState.value.isRunning)
     }
 }

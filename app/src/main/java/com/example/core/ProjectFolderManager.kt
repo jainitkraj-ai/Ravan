@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +64,14 @@ object ProjectFolderManager {
     private const val MAX_GSD_FILE_BYTES = 2 * 1024 * 1024 // 2 MB encrypted GSD/manifest/note/chat cap
     private const val ENC_PREFIX = "ENC1:"
     private val chatWriteLock = Any()
+
+    private fun encryptWithinLimit(plainText: String, label: String): String {
+        val encrypted = EncryptedVaultHelper.encrypt(plainText)
+        if (encrypted.toByteArray(Charsets.UTF_8).size > MAX_GSD_FILE_BYTES) {
+            error("$label is too large to encrypt safely (max 2 MB encrypted). Split it into smaller parts.")
+        }
+        return encrypted
+    }
 
     private fun startsWithEncryptedPrefix(file: File): Boolean {
         if (!file.isFile || file.length() < ENC_PREFIX.length) return false
@@ -131,12 +140,17 @@ object ProjectFolderManager {
     }
 
     fun folderSlug(projectName: String): String {
-        val cleaned = projectName
-            .trim()
+        val trimmed = projectName.trim()
+        val cleaned = trimmed
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .replace(Regex("\\s+"), "_")
             .trim('_', '.')
-        return cleaned.take(48).ifBlank { "Untitled_Project" }
+            .take(36)
+            .ifBlank { "Untitled_Project" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(trimmed.lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
+        val shortHash = digest.take(4).joinToString("") { "%02x".format(it) }
+        return "${cleaned}_$shortHash"
     }
 
     fun displayFolderPath(projectName: String): String = "ravan_projects/${folderSlug(projectName)}/"
@@ -183,7 +197,9 @@ object ProjectFolderManager {
                 append("## Built So Far\n${project.builtSoFar.ifBlank { "(none yet)" }}\n\n")
                 append("## Next Steps\n${project.nextSteps.ifBlank { "(none yet)" }}\n")
             }
-            File(dir, "project_details.md").writeText(SensitiveDataMasker.mask(content).sanitizedText)
+            val masked = SensitiveDataMasker.mask(content).sanitizedText
+            val encrypted = encryptWithinLimit(masked, "Project details")
+            writeTextAtomically(File(dir, "project_details.md"), encrypted)
         }
     }
 
@@ -205,8 +221,8 @@ object ProjectFolderManager {
         val finalName = if (base.contains('.')) base else "$base.md"
         val file = File(notesDir, finalName)
         val masked = SensitiveDataMasker.mask(content).sanitizedText
-        // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so notes are never written in plain text.
-        val encrypted = EncryptedVaultHelper.encrypt(masked)
+        // Fail closed: encryptWithinLimit throws if encryption fails or exceeds the 2 MB read limit.
+        val encrypted = encryptWithinLimit(masked, "Note '$finalName'")
         writeTextAtomically(file, encrypted)
         file
     }
@@ -255,8 +271,8 @@ object ProjectFolderManager {
                 if (safeResp.isNotBlank()) append("RAVAN: $safeResp\n")
                 append("\n")
             }
-            // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so chat copies are never written in plain text.
-            val encrypted = EncryptedVaultHelper.encrypt(block)
+            // Fail closed: encryptWithinLimit throws if encryption fails or exceeds the 2 MB read limit.
+            val encrypted = encryptWithinLimit(block, "Chat copy '${target.name}'")
             writeTextAtomically(target, encrypted)
         }
     }
@@ -375,8 +391,8 @@ object ProjectFolderManager {
                     }
                 )
             }
-            // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so URIs are never stored in plain text.
-            val encrypted = EncryptedVaultHelper.encrypt(arr.toString())
+            // Fail closed: encryptWithinLimit throws if encryption fails or exceeds the 2 MB read limit.
+            val encrypted = encryptWithinLimit(arr.toString(), "Linked files list")
             val manifest = File(ensureProjectFolder(context, projectName), LINKED_MANIFEST_FILE)
             writeTextAtomically(manifest, encrypted)
         }
@@ -495,8 +511,8 @@ object ProjectFolderManager {
         val safeName = fileName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
         val file = File(gsdDir, safeName)
         val masked = SensitiveDataMasker.mask(content).sanitizedText
-        // Fail closed: EncryptedVaultHelper.encrypt throws if encryption fails so plain text is never written.
-        val encrypted = EncryptedVaultHelper.encrypt(masked)
+        // Fail closed: encryptWithinLimit throws if encryption fails or exceeds the 2 MB read limit.
+        val encrypted = encryptWithinLimit(masked, "GSD file '$safeName'")
         writeTextAtomically(file, encrypted)
         file
     }
@@ -656,31 +672,6 @@ object ProjectFolderManager {
                     entryCount++
                 }
 
-                val details = File(projDir, "project_details.md")
-                if (details.isFile) {
-                    addRawFile("project_details.md", details)
-                }
-
-                File(projDir, "gsd").listFiles()?.sortedBy { it.name }?.forEach { file ->
-                    if (!file.isFile || file.name.endsWith(".tmp")) return@forEach
-                    if (file.length() > MAX_GSD_FILE_BYTES) {
-                        error("Saved GSD file '${file.name}' is too large to export safely.")
-                    }
-                    val raw = file.inputStream().use { s ->
-                        String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
-                    }
-                    val decrypted = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
-                        throw IllegalStateException(
-                            "Could not decrypt '${file.name}' for export. Export aborted so nothing unreadable is included.",
-                            err
-                        )
-                    }
-                    if (decrypted.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
-                        error("Saved GSD file '${file.name}' is unreadable. Export aborted.")
-                    }
-                    addTextEntry("gsd/${file.name}", decrypted)
-                }
-
                 fun addMaybeEncryptedFile(entryName: String, file: File) {
                     if (startsWithEncryptedPrefix(file)) {
                         if (file.length() > MAX_GSD_FILE_BYTES) {
@@ -702,6 +693,31 @@ object ProjectFolderManager {
                     } else {
                         addRawFile(entryName, file)
                     }
+                }
+
+                val details = File(projDir, "project_details.md")
+                if (details.isFile) {
+                    addMaybeEncryptedFile("project_details.md", details)
+                }
+
+                File(projDir, "gsd").listFiles()?.sortedBy { it.name }?.forEach { file ->
+                    if (!file.isFile || file.name.endsWith(".tmp")) return@forEach
+                    if (file.length() > MAX_GSD_FILE_BYTES) {
+                        error("Saved GSD file '${file.name}' is too large to export safely.")
+                    }
+                    val raw = file.inputStream().use { s ->
+                        String(readBoundedBytes(s, MAX_GSD_FILE_BYTES), Charsets.UTF_8)
+                    }
+                    val decrypted = EncryptedVaultHelper.decryptStrict(raw).getOrElse { err ->
+                        throw IllegalStateException(
+                            "Could not decrypt '${file.name}' for export. Export aborted so nothing unreadable is included.",
+                            err
+                        )
+                    }
+                    if (decrypted.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                        error("Saved GSD file '${file.name}' is unreadable. Export aborted.")
+                    }
+                    addTextEntry("gsd/${file.name}", decrypted)
                 }
 
                 File(projDir, "notes").listFiles()?.sortedBy { it.name }?.forEach { file ->

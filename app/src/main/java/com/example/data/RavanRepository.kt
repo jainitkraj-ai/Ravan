@@ -791,27 +791,46 @@ class RavanRepository(
         val root = JSONObject()
         val notesArr = JSONArray()
         dao.getAllMemoryNotesOnce().forEach { n ->
+            val plain = EncryptedVaultHelper.decryptStrict(n.content).getOrElse { err ->
+                throw IllegalStateException(
+                    "Could not decrypt memory note '${n.title}'. Backup stopped so placeholder text isn't saved.",
+                    err
+                )
+            }
+            if (plain.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                error("Memory note '${n.title}' is unreadable. Backup stopped.")
+            }
             notesArr.put(
                 JSONObject()
                     .put("title", n.title)
-                    .put("content", decryptNoteContent(n))
+                    .put("content", plain)
                     .put("category", n.category)
             )
         }
         val answersArr = JSONArray()
         dao.getAllCustomAnswersOnce().forEach { ca ->
+            val plain = EncryptedVaultHelper.decryptStrict(ca.answerBody).getOrElse { err ->
+                throw IllegalStateException(
+                    "Could not decrypt custom answer '${ca.triggerQuery}'. Backup stopped so placeholder text isn't saved.",
+                    err
+                )
+            }
+            if (plain.trim() == EncryptedVaultHelper.UNAVAILABLE_PLACEHOLDER) {
+                error("Custom answer '${ca.triggerQuery}' is unreadable. Backup stopped.")
+            }
             answersArr.put(
                 JSONObject()
                     .put("query", ca.triggerQuery)
-                    .put("body", decryptCustomAnswer(ca))
+                    .put("body", plain)
             )
         }
         root.put("version", 2)
         root.put("exportedAt", System.currentTimeMillis())
         root.put("memoryNotes", notesArr)
         root.put("customAnswers", answersArr)
+        val encryptedBundle = EncryptedVaultHelper.encryptBackup(root.toString(), passphrase)
         logActivity("security", "Exported encrypted passphrase-protected backup.")
-        EncryptedVaultHelper.encryptBackup(root.toString(), passphrase)
+        encryptedBundle
     }
 
     suspend fun importEncryptedBackup(bundle: String, passphrase: String): Result<Int> = runCatching {

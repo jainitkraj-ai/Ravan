@@ -14,6 +14,7 @@
 namespace {
 
 constexpr const char* kLogTag = "RavanLlamaJNI";
+constexpr int32_t kBatchSize = 256;
 
 std::mutex g_mutex;
 std::atomic<bool> g_backend_initialized{false};
@@ -63,12 +64,31 @@ jstring to_jstring_utf8(JNIEnv* env, const std::string& text) {
     return result;
 }
 
+// Converts a Java String into standard UTF-8 bytes (preserves 4-byte emoji & Devanagari,
+// unlike GetStringUTFChars which emits Modified UTF-8).
 std::string from_jstring_utf8(JNIEnv* env, jstring input) {
     if (input == nullptr) return "";
-    const char* chars = env->GetStringUTFChars(input, nullptr);
-    if (chars == nullptr) return "";
-    std::string out(chars);
-    env->ReleaseStringUTFChars(input, chars);
+    jclass string_cls = env->FindClass("java/lang/String");
+    if (string_cls == nullptr) return "";
+    jmethodID get_bytes = env->GetMethodID(string_cls, "getBytes", "(Ljava/lang/String;)[B");
+    jstring charset = env->NewStringUTF("UTF-8");
+    jbyteArray bytes = nullptr;
+    if (get_bytes != nullptr && charset != nullptr) {
+        bytes = static_cast<jbyteArray>(env->CallObjectMethod(input, get_bytes, charset));
+    }
+    std::string out;
+    if (!env->ExceptionCheck() && bytes != nullptr) {
+        const jsize len = env->GetArrayLength(bytes);
+        if (len > 0) {
+            out.resize(static_cast<size_t>(len));
+            env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(&out[0]));
+        }
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (bytes != nullptr) env->DeleteLocalRef(bytes);
+    if (charset != nullptr) env->DeleteLocalRef(charset);
+    env->DeleteLocalRef(string_cls);
     return out;
 }
 
@@ -121,7 +141,7 @@ Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(g_n_ctx);
-    cparams.n_batch = 256;
+    cparams.n_batch = static_cast<uint32_t>(kBatchSize);
     cparams.n_threads = threads;
     cparams.n_threads_batch = threads;
 
@@ -202,10 +222,20 @@ Java_com_example_core_LlamaCppRuntime_nativeGenerate(
     }
     prompt_tokens.resize(static_cast<size_t>(n_prompt));
 
-    llama_batch batch = llama_batch_get_one(prompt_tokens.data(), n_prompt);
-    if (llama_decode(g_ctx, batch) != 0) {
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "llama_decode failed on prompt");
-        return to_jstring_utf8(env, "");
+    llama_batch batch{};
+    for (int32_t offset = 0; offset < n_prompt; offset += kBatchSize) {
+        const int32_t chunk_len = std::min<int32_t>(kBatchSize, n_prompt - offset);
+        batch = llama_batch_get_one(prompt_tokens.data() + offset, chunk_len);
+        if (llama_decode(g_ctx, batch) != 0) {
+            __android_log_print(
+                ANDROID_LOG_ERROR,
+                kLogTag,
+                "llama_decode failed on prompt chunk at offset %d (len=%d)",
+                offset,
+                chunk_len
+            );
+            return to_jstring_utf8(env, "");
+        }
     }
 
     auto sparams = llama_sampler_chain_default_params();
