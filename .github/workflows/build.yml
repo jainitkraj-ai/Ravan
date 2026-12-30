@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v7
 
@@ -38,10 +39,18 @@ jobs:
       - name: Test and build
         run: bash gradlew :app:testDebugUnitTest :app:assembleDebug
 
-      - uses: actions/upload-artifact@v7
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
         with:
           name: ravan-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
-      - name: Lint
+      - name:  Lint
         run: bash gradlew :app:lintDebug
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-report
+          path: app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
