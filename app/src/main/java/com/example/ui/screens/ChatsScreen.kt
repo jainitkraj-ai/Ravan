@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
@@ -73,15 +74,29 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAlt
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Summarize
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VolumeUp
+import android.content.Intent
+import com.example.core.AnswerContinuationHelper
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -209,6 +224,12 @@ fun ChatsScreen(
     onSaveToNotes: (String, String, Long) -> Unit,
     onSaveCustomAnswer: (String, String, Int) -> Unit,
     onSpeak: (String) -> Unit,
+    replyVotes: Map<Long, Int> = emptyMap(),
+    continuingMessageId: Long? = null,
+    onVoteMessage: (DecryptedChatMessage, Int) -> Unit = { _, _ -> },
+    onContinueMessage: (DecryptedChatMessage) -> Unit = {},
+    onRetryMessage: (DecryptedChatMessage) -> Unit = {},
+    onAddToProjectSources: (DecryptedChatMessage) -> Unit = {},
     onStopAll: () -> Unit,
     onOpenLive: () -> Unit,
     onOpenCamera: () -> Unit = {},
@@ -623,7 +644,18 @@ fun ChatsScreen(
                                 msg.id
                             )
                         },
-                        onSpeak = { onSpeak(msg.responseText) }
+                        onSpeak = { onSpeak(msg.responseText) },
+                        currentVote = replyVotes[msg.id] ?: 0,
+                        isContinuing = continuingMessageId == msg.id,
+                        onVote = { vote -> onVoteMessage(msg, vote) },
+                        onContinue = { onContinueMessage(msg) },
+                        onRetry = { onRetryMessage(msg) },
+                        onBranch = {
+                            val tid = activeThreadId ?: msg.threadId
+                            val label = msg.promptText.take(24).ifBlank { "Branch" }
+                            onBranchChat(tid, "Branch: $label")
+                        },
+                        onAddToProjectSources = { onAddToProjectSources(msg) }
                     )
                 }
 
@@ -1699,9 +1731,30 @@ private fun ChatTurnCard(
     onDeleteAttachmentOnly: () -> Unit,
     onDeleteBoth: () -> Unit,
     onSaveToNotes: () -> Unit,
-    onSpeak: () -> Unit
+    onSpeak: () -> Unit,
+    currentVote: Int = 0,
+    isContinuing: Boolean = false,
+    onVote: (Int) -> Unit = {},
+    onContinue: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    onBranch: () -> Unit = {},
+    onAddToProjectSources: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val incompleteReason = remember(message.responseText) {
+        AnswerContinuationHelper.detectIncomplete(message.responseText)
+    }
+    val formattedTime = remember(message.createdAt) {
+        formatChatTimestamp(message.createdAt)
+    }
+    val shareResponse: () -> Unit = {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message.responseText)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Share RAVAN reply"))
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!message.promptDeleted) {
@@ -1770,65 +1823,17 @@ private fun ChatTurnCard(
                             )
                         }
 
-                        Box {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = onCopy) {
-                                    Icon(
-                                        Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy response",
-                                        tint = RavanTextSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                IconButton(onClick = onSpeak) {
-                                    Icon(
-                                        Icons.Rounded.VolumeUp,
-                                        contentDescription = "Speak response",
-                                        tint = RavanBlueSoft,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(onClick = onSaveToNotes) {
-                                    Icon(
-                                        Icons.Rounded.BookmarkAdd,
-                                        contentDescription = "Save to notes",
-                                        tint = RavanTextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        Icons.Rounded.MoreVert,
-                                        contentDescription = "Selective delete options",
-                                        tint = RavanTextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false },
-                                modifier = Modifier.background(RavanSurfaceElevated)
+                        if (incompleteReason != null) {
+                            Surface(
+                                color = RavanCyan.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.4f))
                             ) {
-                                if (!message.promptDeleted) {
-                                    DropdownMenuItem(
-                                        text = { Text("Delete prompt only", color = RavanTextPrimary) },
-                                        onClick = { menuExpanded = false; onDeletePromptOnly() }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Delete response only", color = RavanTextPrimary) },
-                                    onClick = { menuExpanded = false; onDeleteResponseOnly() }
-                                )
-                                if (message.attachmentName != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Remove attached copy only", color = RavanTextPrimary) },
-                                        onClick = { menuExpanded = false; onDeleteAttachmentOnly() }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Delete both", color = RavanRed) },
-                                    onClick = { menuExpanded = false; onDeleteBoth() }
+                                Text(
+                                    text = "Incomplete",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RavanCyan,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
                         }
@@ -1864,6 +1869,46 @@ private fun ChatTurnCard(
                         }
                     }
 
+                    if (incompleteReason != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            onClick = onContinue,
+                            enabled = !isContinuing,
+                            color = RavanBlue.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("continue_answer_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isContinuing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = RavanCyan
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "Continue answer",
+                                        tint = RavanCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isContinuing) "Continuing from here…" else "Continue from here (${incompleteReason.label})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = RavanCyan
+                                )
+                            }
+                        }
+                    }
+
                     if (message.sourceRef != null) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -1872,9 +1917,200 @@ private fun ChatTurnCard(
                             color = RavanTextMuted
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    // Bottom feedback & action bar matching the reference layout:
+                    // Copy • Thumbs Up • Thumbs Down • Speak • Share • ... More
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.testTag("reply_copy_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy response",
+                                tint = RavanTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onVote(1) },
+                            modifier = Modifier.testTag("reply_thumb_up_button")
+                        ) {
+                            Icon(
+                                if (currentVote == 1) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                                contentDescription = "Helpful answer",
+                                tint = if (currentVote == 1) RavanCyan else RavanTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onVote(-1) },
+                            modifier = Modifier.testTag("reply_thumb_down_button")
+                        ) {
+                            Icon(
+                                if (currentVote == -1) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                                contentDescription = "Answer needs work",
+                                tint = if (currentVote == -1) RavanRed else RavanTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSpeak,
+                            modifier = Modifier.testTag("reply_speak_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.VolumeUp,
+                                contentDescription = "Read answer aloud",
+                                tint = RavanTextSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = shareResponse,
+                            modifier = Modifier.testTag("reply_share_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Share,
+                                contentDescription = "Share answer",
+                                tint = RavanTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.testTag("reply_more_button")
+                            ) {
+                                Surface(
+                                    color = if (menuExpanded) RavanSurfaceHigh else Color.Transparent,
+                                    shape = CircleShape
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.MoreHoriz,
+                                        contentDescription = "More reply actions",
+                                        tint = if (menuExpanded) RavanCyan else RavanTextSecondary,
+                                        modifier = Modifier.padding(4.dp).size(19.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = RavanSurfaceElevated,
+                                border = BorderStroke(1.dp, RavanBorderSubtle)
+                            ) {
+                                Text(
+                                    text = formattedTime,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RavanTextMuted,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = RavanTextPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    text = { Text("Retry", color = RavanTextPrimary) },
+                                    onClick = { menuExpanded = false; onRetry() },
+                                    modifier = Modifier.testTag("reply_menu_retry")
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.AltRoute,
+                                            contentDescription = null,
+                                            tint = RavanTextPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    text = { Text("Branch in new chat", color = RavanTextPrimary) },
+                                    onClick = { menuExpanded = false; onBranch() },
+                                    modifier = Modifier.testTag("reply_menu_branch")
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.CreateNewFolder,
+                                            contentDescription = null,
+                                            tint = RavanTextPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    text = { Text("Add to project sources", color = RavanTextPrimary) },
+                                    onClick = { menuExpanded = false; onAddToProjectSources() },
+                                    modifier = Modifier.testTag("reply_menu_add_source")
+                                )
+                                HorizontalDivider(color = RavanBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.BookmarkAdd,
+                                            contentDescription = null,
+                                            tint = RavanBlueSoft,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    text = { Text("Save to notes", color = RavanTextPrimary) },
+                                    onClick = { menuExpanded = false; onSaveToNotes() }
+                                )
+                                if (!message.promptDeleted) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete prompt only", color = RavanTextSecondary) },
+                                        onClick = { menuExpanded = false; onDeletePromptOnly() }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Delete response only", color = RavanTextSecondary) },
+                                    onClick = { menuExpanded = false; onDeleteResponseOnly() }
+                                )
+                                if (message.attachmentName != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Remove attached copy only", color = RavanTextSecondary) },
+                                        onClick = { menuExpanded = false; onDeleteAttachmentOnly() }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = RavanRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    text = { Text("Delete both", color = RavanRed) },
+                                    onClick = { menuExpanded = false; onDeleteBoth() }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+private fun formatChatTimestamp(timestampMs: Long): String {
+    val msgCal = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    val nowCal = Calendar.getInstance()
+    val timeText = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(timestampMs))
+    val sameYear = msgCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
+    return when {
+        sameYear && msgCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR) ->
+            "Today, $timeText"
+        sameYear && msgCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR) - 1 ->
+            "Yesterday, $timeText"
+        else -> SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(timestampMs))
     }
 }
 

@@ -50,6 +50,29 @@ object EncryptedVaultHelper {
         return generator.generateKey()
     }
 
+    /**
+     * Verifies that the AES-256-GCM Keystore vault key is readable and usable before unlocking.
+     * Never regenerates or overwrites an existing key.
+     */
+    fun verifyVaultKeyAvailable(): Boolean {
+        testSecretKey?.let { return true }
+        return try {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, existing)
+                true
+            } else {
+                // First run before any encrypted record exists: initialize key cleanly.
+                getOrCreateKey()
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
         return try {

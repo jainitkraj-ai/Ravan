@@ -64,14 +64,20 @@ class OnDeviceSpeechManager(private val context: Context) {
                                 _isSpeaking.value = true
                             }
                             override fun onDone(utteranceId: String?) {
-                                _isSpeaking.value = false
+                                if (utteranceId == null || utteranceId == finalUtteranceId) {
+                                    _isSpeaking.value = false
+                                }
                             }
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
-                                _isSpeaking.value = false
+                                if (utteranceId == null || utteranceId == finalUtteranceId) {
+                                    _isSpeaking.value = false
+                                }
                             }
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                _isSpeaking.value = false
+                                if (utteranceId == null || utteranceId == finalUtteranceId) {
+                                    _isSpeaking.value = false
+                                }
                             }
                         })
                         pendingSpeak?.let { (text, lang) ->
@@ -86,6 +92,9 @@ class OnDeviceSpeechManager(private val context: Context) {
         }
     }
 
+    @Volatile
+    private var finalUtteranceId: String? = null
+
     fun speak(text: String, language: RavanLanguage = RavanLanguage.AUTO) {
         mainHandler.post {
             if (!ttsReady) {
@@ -97,20 +106,15 @@ class OnDeviceSpeechManager(private val context: Context) {
     }
 
     private fun speakInternal(text: String, language: RavanLanguage) {
-        val cleanText = text
-            .replace(Regex("```[\\s\\S]*?```"), "Code block omitted.")
-            .replace("**", "")
-            .replace("•", "")
-            .trim()
-            .take(650)
-
-        if (cleanText.isBlank()) return
+        val chunks = splitIntoSpeechChunks(cleanTextForSpeech(text))
+        if (chunks.isEmpty()) return
+        val combinedSample = chunks.first()
 
         val locale = when (language) {
             RavanLanguage.HINDI -> Locale.forLanguageTag("hi-IN")
             RavanLanguage.ENGLISH -> Locale.US
             RavanLanguage.HINGLISH, RavanLanguage.AUTO -> {
-                if (cleanText.any { it in '\u0900'..'\u097F' }) Locale.forLanguageTag("hi-IN")
+                if (combinedSample.any { it in '\u0900'..'\u097F' }) Locale.forLanguageTag("hi-IN")
                 else Locale.forLanguageTag("en-IN")
             }
         }
@@ -119,9 +123,15 @@ class OnDeviceSpeechManager(private val context: Context) {
             if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                 tts?.setLanguage(Locale.US)
             }
+            val batchId = System.currentTimeMillis()
+            finalUtteranceId = "ravan_utt_${batchId}_${chunks.lastIndex}"
             _isSpeaking.value = true
-            tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "ravan_utt_${System.currentTimeMillis()}")
+            chunks.forEachIndexed { idx, chunk ->
+                val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                tts?.speak(chunk, mode, null, "ravan_utt_${batchId}_$idx")
+            }
         } catch (_: Exception) {
+            finalUtteranceId = null
             _isSpeaking.value = false
         }
     }
@@ -129,11 +139,65 @@ class OnDeviceSpeechManager(private val context: Context) {
     fun stopSpeaking() {
         mainHandler.post {
             pendingSpeak = null
+            finalUtteranceId = null
             try {
                 tts?.stop()
             } catch (_: Exception) {
             }
             _isSpeaking.value = false
+        }
+    }
+
+    companion object {
+        const val MAX_SPEECH_CHUNK_CHARS = 360
+        const val MAX_SPEECH_CHUNKS = 20
+
+        internal fun cleanTextForSpeech(raw: String): String = raw
+            .replace(Regex("```[\\s\\S]*?```"), " Code block omitted. ")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            .replace(Regex("(?m)^#{1,6}\\s+"), "")
+            .replace("`", "")
+            .replace("**", "")
+            .replace("•", "")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{2,}"), ". ")
+            .replace("\n", " ")
+            .trim()
+
+        internal fun splitIntoSpeechChunks(
+            cleaned: String,
+            maxChunkChars: Int = MAX_SPEECH_CHUNK_CHARS,
+            maxChunks: Int = MAX_SPEECH_CHUNKS
+        ): List<String> {
+            val text = cleaned.trim()
+            if (text.isEmpty()) return emptyList()
+            if (text.length <= maxChunkChars) return listOf(text)
+
+            val chunks = mutableListOf<String>()
+            var start = 0
+            while (start < text.length && chunks.size < maxChunks) {
+                val endCap = minOf(text.length, start + maxChunkChars)
+                if (endCap == text.length) {
+                    chunks += text.substring(start).trim()
+                    break
+                }
+                val slice = text.substring(start, endCap)
+                // Prefer natural sentence terminator (. ! ? ।), then comma/semicolon, then space
+                val sentenceBreak = slice.lastIndexOfAny(charArrayOf('.', '!', '?', '।'))
+                val clauseBreak = slice.lastIndexOfAny(charArrayOf(';', ','))
+                val spaceBreak = slice.lastIndexOf(' ')
+                val splitAt = when {
+                    sentenceBreak >= maxChunkChars / 2 -> sentenceBreak + 1
+                    clauseBreak >= maxChunkChars / 2 -> clauseBreak + 1
+                    spaceBreak > 20 -> spaceBreak
+                    else -> endCap
+                }
+                val piece = text.substring(start, start + splitAt).trim()
+                if (piece.isNotEmpty()) chunks += piece
+                start += splitAt
+                while (start < text.length && text[start].isWhitespace()) start++
+            }
+            return chunks
         }
     }
 

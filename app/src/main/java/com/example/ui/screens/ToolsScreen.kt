@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.RavanStatus
 import com.example.data.MemoryNoteEntity
@@ -81,6 +82,8 @@ fun ToolsScreen(
     onSetTheftMode: (Boolean, String?) -> Unit,
     onExportBackup: suspend (String) -> Result<String>,
     onImportBackup: suspend (String, String) -> Result<Int>,
+    onCreateArjunBackup: suspend () -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
+    onRestoreArjunBackup: suspend () -> Result<Int> = { Result.failure(IllegalStateException("Unavailable")) },
     projects: List<ProjectEntity> = emptyList(),
     notes: List<MemoryNoteEntity> = emptyList(),
     tasks: List<TaskResponsibilityEntity> = emptyList(),
@@ -95,6 +98,8 @@ fun ToolsScreen(
     var backupPass by remember { mutableStateOf("") }
     var backupBundle by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    var arjunBackupStatus by remember { mutableStateOf<String?>(null) }
+    var arjunBackupIsError by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -267,6 +272,89 @@ fun ToolsScreen(
                     }
                     if (backupStatus != null) {
                         Text(backupStatus.orEmpty(), style = MaterialTheme.typography.bodySmall, color = RavanGreen)
+                    }
+                }
+            }
+
+            // 6. ARJUN Verified Backup & Restore (SHA-256 manifest, preserves key & scoped DBs)
+            Surface(
+                color = RavanSurface,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, com.example.ui.components.ravanGlassBorderBrush(RavanCyan, alpha = 0.5f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        com.example.ui.components.RavanMiniCrystal3D(
+                            accent = RavanCyan,
+                            secondary = RavanGreen,
+                            active = true,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "ARJUN Vault Backup",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = RavanTextPrimary
+                            )
+                            Text(
+                                "Backs up encrypted ARJUN key + scoped DBs with SHA-256 verification.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RavanTextSecondary
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    onCreateArjunBackup()
+                                        .onSuccess {
+                                            arjunBackupIsError = false
+                                            arjunBackupStatus = it
+                                        }
+                                        .onFailure {
+                                            arjunBackupIsError = true
+                                            arjunBackupStatus = it.localizedMessage ?: "ARJUN backup failed."
+                                        }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavanBlue),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("arjun_backup_button")
+                        ) { Text("Backup Vault", color = Color.White) }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    onRestoreArjunBackup()
+                                        .onSuccess { count ->
+                                            arjunBackupIsError = false
+                                            arjunBackupStatus = "Verified & restored $count ARJUN file(s)."
+                                        }
+                                        .onFailure {
+                                            arjunBackupIsError = true
+                                            arjunBackupStatus = it.localizedMessage ?: "ARJUN restore failed."
+                                        }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("arjun_restore_button")
+                        ) { Text("Restore", color = RavanCyan) }
+                    }
+                    if (arjunBackupStatus != null) {
+                        Text(
+                            text = arjunBackupStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (arjunBackupIsError) com.example.ui.theme.RavanAmber else RavanGreen
+                        )
                     }
                 }
             }

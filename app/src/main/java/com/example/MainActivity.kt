@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -80,6 +81,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Strictly block screenshots, screen recording, and Recents thumbnails in release builds.
+        // Debug builds skip FLAG_SECURE so emulator/streaming viewers can render the lock screen visibly.
+        if (!BuildConfig.DEBUG) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        }
         enableEdgeToEdge()
         handleIncomingIntent(intent)
         setContent {
@@ -93,6 +102,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.handleLowMemoryPressure(level)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -148,7 +162,6 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
     val isSystemOverlayRunning by viewModel.isSystemOverlayRunning.collectAsStateWithLifecycle()
     val projectFilesVersion by viewModel.projectFilesVersion.collectAsStateWithLifecycle()
     val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
-    val hasPendingShare by viewModel.hasPendingShare.collectAsStateWithLifecycle()
     val pendingShareRequest by viewModel.pendingShareRequest.collectAsStateWithLifecycle()
     val navigateRequestRoute by viewModel.navigateRequestRoute.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -173,6 +186,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.rmsLevel.collectAsStateWithLifecycle()
+    val replyVotes by viewModel.replyVotes.collectAsStateWithLifecycle()
+    val continuingMessageId by viewModel.continuingMessageId.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     var currentDestination by rememberSaveable { mutableStateOf(RavanDestination.HOME) }
@@ -281,7 +296,6 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
 
     if (isAppLocked) {
         BiometricLockScreen(
-            hasPendingShare = hasPendingShare,
             onUnlocked = { viewModel.unlockApp() }
         )
         return
@@ -377,6 +391,12 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                         viewModel.saveCustomAnswer(q, body, count)
                     },
                     onSpeak = { viewModel.speakText(it) },
+                    replyVotes = replyVotes,
+                    continuingMessageId = continuingMessageId,
+                    onVoteMessage = { msg, vote -> viewModel.voteMessage(msg, vote) },
+                    onContinueMessage = { msg -> viewModel.continueMessage(msg) },
+                    onRetryMessage = { msg -> viewModel.retryMessage(msg) },
+                    onAddToProjectSources = { msg -> viewModel.addMessageToProjectSources(msg) },
                     onStopAll = { viewModel.stopAll() },
                     onOpenLive = { navigateTo(RavanDestination.LIVE) },
                     onOpenCamera = { navigateTo(RavanDestination.REAL_WORLD) },
@@ -645,6 +665,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSetTheftMode = { on, p -> viewModel.setTheftMode(on, p) },
                     onExportBackup = { viewModel.exportBackup(it) },
                     onImportBackup = { bundle, pass -> viewModel.importBackup(bundle, pass) },
+                    onCreateArjunBackup = { viewModel.createArjunBackup() },
+                    onRestoreArjunBackup = { viewModel.restoreArjunBackup() },
                     projects = projects,
                     notes = memoryNotes,
                     tasks = tasks,
@@ -683,6 +705,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     onSetOnlineMode = { viewModel.setOnlineMode(it) },
                     onSetSaveOwnChats = { viewModel.setSaveOwnChats(it) },
                     onSetLearnFromVisibleChats = { viewModel.setLearnFromVisibleChats(it) },
+                    onSetArjunAutoSaveSummaries = { viewModel.setArjunAutoSaveSummaries(it) },
+                    onSetLowRamMode = { viewModel.setLowRamMode(it) },
                     onSetWakeListening = { viewModel.setWakeListening(it) },
                     onSetWakePhrase = { viewModel.setWakePhrase(it) },
                     onTestWakePhraseMic = { onResult, onError -> viewModel.dictateOnce(onResult, onError) },

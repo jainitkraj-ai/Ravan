@@ -112,9 +112,12 @@ import com.example.data.TaskResponsibilityEntity
 import com.example.ui.components.ComposerClipboard
 import com.example.ui.components.ComposerShortcutBar
 import com.example.ui.components.LiveMicBanner
+import com.example.ui.components.RavanAmbientDepthBackdrop
 import com.example.ui.components.RavanAsyncDrawable
+import com.example.ui.components.RavanHoloCore3D
 import com.example.ui.components.RavanTopBar
 import com.example.ui.components.handleComposerKeyEvent
+import com.example.ui.components.ravanGlassBorderBrush
 import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.navigation.RavanDestination
 import com.example.ui.theme.RavanAmber
@@ -298,11 +301,13 @@ fun HomeScreen(
     val activeTaskCount = tasks.count { it.enabled }
     val quickPrompts = remember {
         listOf(
-            HomePromptChip("Summarize my vault"),
+            HomePromptChip("/Status"),
+            HomePromptChip("/List"),
+            HomePromptChip("/Help"),
             HomePromptChip("Build 3D diagram", openTools = true),
+            HomePromptChip("Summarize my vault"),
             HomePromptChip("Generate password 16"),
-            HomePromptChip("UUID"),
-            HomePromptChip("Status")
+            HomePromptChip("UUID")
         )
     }
 
@@ -311,6 +316,8 @@ fun HomeScreen(
             .fillMaxSize()
             .background(RavanBgDeep)
     ) {
+        // Subtle 3D perspective floor grid & volumetric corner aura
+        RavanAmbientDepthBackdrop(accent = RavanCyan)
         // Subtle ambient wave backdrop faded smoothly into deep obsidian
         RavanAsyncDrawable(
             resId = R.drawable.img_home_wave_banner_1798264148078,
@@ -398,12 +405,13 @@ fun HomeScreen(
                         )
                     }
 
-                    // 2. Compact RAVAN Command Banner (frees space so entire dashboard sits above the fold)
+                    // 2. Interactive 3D Holographic Command Core Hero
                     Surface(
                         color = Color.Transparent,
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, RavanBorderGlow.copy(alpha = glowAlpha)),
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.2.dp, ravanGlassBorderBrush(RavanCyan, alpha = glowAlpha.coerceIn(0.45f, 0.85f))),
                         onClick = onOpenFloatingPanel,
+                        shadowElevation = 10.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("home_emblem_card")
@@ -412,43 +420,49 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
-                                    Brush.horizontalGradient(
+                                    Brush.linearGradient(
                                         colors = listOf(
-                                            Color(0xFF07152C),
-                                            RavanSurface.copy(alpha = 0.94f),
-                                            Color(0xFF091B36)
+                                            Color(0xFF061329),
+                                            RavanSurface.copy(alpha = 0.96f),
+                                            Color(0xFF0A2040)
                                         )
                                     )
                                 )
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF030A16))
+                                    .size(92.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(
+                                                Color(0xFF0A274A),
+                                                Color(0xFF030A16)
+                                            )
+                                        )
+                                    )
                                     .border(
                                         width = 1.dp,
-                                        color = RavanCyan.copy(alpha = glowAlpha),
-                                        shape = RoundedCornerShape(16.dp)
+                                        brush = ravanGlassBorderBrush(RavanCyan, alpha = 0.6f),
+                                        shape = RoundedCornerShape(20.dp)
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                RavanAsyncDrawable(
-                                    resId = R.drawable.img_ravan_logo_1798264145473,
-                                    contentDescription = "RAVAN glowing emblem",
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(16.dp)),
-                                    contentScale = ContentScale.Crop
+                                RavanHoloCore3D(
+                                    status = status,
+                                    rmsLevel = rmsLevel,
+                                    isOnlineMode = settings.onlineModeEnabled,
+                                    interactive = true,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
 
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -478,21 +492,44 @@ fun HomeScreen(
                                         fontStyle = FontStyle.Italic
                                     ),
                                     color = RavanTextSecondary,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "Tap to open floating panel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RavanBlueSoft
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = RavanGreenBg.copy(alpha = 0.85f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(0.6.dp, RavanGreen.copy(alpha = 0.55f))
+                                    ) {
+                                        Text(
+                                            text = "ARJUN ISOLATED",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.6.sp
+                                            ),
+                                            color = RavanGreen,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "Spin 3D core",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RavanBlueSoft,
+                                        maxLines = 1
+                                    )
+                                }
                             }
 
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(RavanSurfaceHigh.copy(alpha = 0.75f)),
+                                    .background(RavanSurfaceHigh.copy(alpha = 0.82f))
+                                    .border(0.8.dp, RavanCyan.copy(alpha = 0.4f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -1226,15 +1263,25 @@ private fun QuickAccessCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = RavanSurface.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, RavanBorderSubtle.copy(alpha = 0.85f)),
+        color = Color.Transparent,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, ravanGlassBorderBrush(accent, alpha = 0.45f)),
+        shadowElevation = 6.dp,
         onClick = onClick,
-        modifier = modifier.heightIn(min = 102.dp)
+        modifier = modifier.heightIn(min = 104.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            RavanSurfaceElevated.copy(alpha = 0.92f),
+                            RavanSurface.copy(alpha = 0.96f),
+                            Color(0xFF071429)
+                        )
+                    )
+                )
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1245,9 +1292,17 @@ private fun QuickAccessCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(accent.copy(alpha = 0.14f)),
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.28f),
+                                    accent.copy(alpha = 0.08f)
+                                )
+                            )
+                        )
+                        .border(0.8.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1260,7 +1315,7 @@ private fun QuickAccessCard(
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = RavanTextMuted.copy(alpha = 0.7f),
+                    tint = accent.copy(alpha = 0.72f),
                     modifier = Modifier.size(18.dp)
                 )
             }

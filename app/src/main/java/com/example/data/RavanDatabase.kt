@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 
 @Database(
     entities = [
@@ -24,6 +25,12 @@ abstract class RavanDatabase : RoomDatabase() {
     abstract fun ravanDao(): RavanDao
 
     companion object {
+        /**
+         * Explicit migration registry so future schema bumps preserve existing encrypted user data.
+         * Never use fallbackToDestructiveMigration() on ravan_vault.db.
+         */
+        val ALL_MIGRATIONS: Array<Migration> = emptyArray()
+
         @Volatile
         private var INSTANCE: RavanDatabase? = null
 
@@ -33,7 +40,10 @@ abstract class RavanDatabase : RoomDatabase() {
                     context.applicationContext,
                     RavanDatabase::class.java,
                     "ravan_vault.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(*ALL_MIGRATIONS)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

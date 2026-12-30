@@ -127,8 +127,7 @@ Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
     }
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.use_mmap = (use_mmap == JNI_TRUE);
-    mparams.use_mlock = false;
+    mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
 
     g_model = llama_model_load_from_file(path.c_str(), mparams);
     if (g_model == nullptr) {
@@ -158,7 +157,7 @@ Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
         "Loaded GGUF model (n_ctx=%d, threads=%d, mmap=%d)",
         g_n_ctx,
         threads,
-        mparams.use_mmap ? 1 : 0
+        mparams.load_mode == LLAMA_LOAD_MODE_MMAP ? 1 : 0
     );
     return JNI_TRUE;
 }

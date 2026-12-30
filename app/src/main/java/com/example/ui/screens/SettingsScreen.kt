@@ -77,6 +77,8 @@ fun SettingsScreen(
     onSetOnlineMode: (Boolean) -> Unit,
     onSetSaveOwnChats: (Boolean) -> Unit,
     onSetLearnFromVisibleChats: (Boolean) -> Unit,
+    onSetArjunAutoSaveSummaries: (Boolean) -> Unit = {},
+    onSetLowRamMode: (Boolean) -> Unit = {},
     onSetWakeListening: (Boolean) -> Unit,
     onSetWakePhrase: (String) -> Unit = {},
     onTestWakePhraseMic: ((String) -> Unit, (String) -> Unit) -> Unit = { _, _ -> },
@@ -398,6 +400,18 @@ fun SettingsScreen(
                         subtitle = "Never saves passwords or OTPs.",
                         checked = settings.learnFromVisibleChats,
                         onCheckedChange = onSetLearnFromVisibleChats
+                    )
+                    SettingToggle(
+                        title = "Auto-Save Summaries to ARJUN",
+                        subtitle = "Opt-in: saves compact masked takeaways (never into model weights).",
+                        checked = settings.arjunAutoSaveSummaries,
+                        onCheckedChange = onSetArjunAutoSaveSummaries
+                    )
+                    SettingToggle(
+                        title = "1 GB Low-RAM Safe Mode",
+                        subtitle = "Caps context window (768), threads (2), and reply chunks (192) to avoid crashes.",
+                        checked = settings.lowRamModeEnabled,
+                        onCheckedChange = onSetLowRamMode
                     )
                     SettingToggle(
                         title = "Wake Phrase Listening",

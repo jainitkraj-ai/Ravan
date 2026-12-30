@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,9 +9,45 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val androidSdkDir = listOfNotNull(
+  System.getenv("ANDROID_SDK_ROOT"),
+  System.getenv("ANDROID_HOME"),
+  rootProject.file("local.properties").takeIf { it.isFile }?.readLines()
+    ?.firstOrNull { it.startsWith("sdk.dir=") }
+    ?.removePrefix("sdk.dir=")
+    ?.replace("\\\\", "\\")
+    ?.replace("\\:", ":")
+    ?.trim()
+).firstOrNull { it.isNotBlank() }?.let(::file)
+
+val hasAndroidNdk =
+  !System.getenv("ANDROID_NDK_ROOT").isNullOrBlank() ||
+    !System.getenv("ANDROID_NDK_HOME").isNullOrBlank() ||
+    (androidSdkDir?.resolve("ndk")?.listFiles()?.any { it.isDirectory } == true)
+
+val hasAndroidCmake =
+  (androidSdkDir?.resolve("cmake")?.listFiles()?.any { it.isDirectory } == true) ||
+    System.getenv("PATH").orEmpty().split(File.pathSeparator).any { dir ->
+      File(dir, "cmake").canExecute() || File(dir, "cmake.exe").canExecute()
+    }
+
+val llamaSourcePresent = file("src/main/cpp/llama.cpp/CMakeLists.txt").exists()
 val enableLlamaNative =
-  file("src/main/cpp/llama.cpp/CMakeLists.txt").exists() &&
+  llamaSourcePresent &&
+    hasAndroidNdk &&
+    hasAndroidCmake &&
     (project.findProperty("enableLlamaCpp")?.toString()?.lowercase() != "false")
+
+val llamaCppEnabledByProp = project.findProperty("enableLlamaCpp")?.toString()?.lowercase() != "false"
+if (llamaSourcePresent && !enableLlamaNative && llamaCppEnabledByProp) {
+  logger.lifecycle(
+    "llama.cpp v1.2.0 source is present, but native build is skipped (Android NDK=$hasAndroidNdk, CMake=$hasAndroidCmake). Install NDK & CMake in Android Studio to compile libllama_ravan.so."
+  )
+} else if (!llamaSourcePresent && llamaCppEnabledByProp) {
+  logger.lifecycle(
+    "llama.cpp source is not present (it is gitignored to keep repo pushes fast). Run 'bash scripts/setup_llama_cpp.sh' (macOS/Linux/Git Bash) or 'powershell -ExecutionPolicy Bypass -File scripts/setup_llama_cpp.ps1' (Windows) to fetch pinned v1.2.0."
+  )
+}
 
 android {
   namespace = "com.example"
@@ -41,7 +78,6 @@ android {
             "-DLLAMA_BUILD_EXAMPLES=OFF",
             "-DLLAMA_BUILD_SERVER=OFF",
             "-DLLAMA_BUILD_TOOLS=OFF",
-            "-DLLAMA_CURL=OFF",
             "-DBUILD_SHARED_LIBS=OFF"
           )
         }

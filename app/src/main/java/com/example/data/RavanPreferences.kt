@@ -45,7 +45,9 @@ data class RavanSettingsState(
     val ggufModelQuant: String = "",
     val ggufModelContextLen: Int = 0,
     val ggufModelVersion: Int = 0,
-    val ggufModelTensorCount: Long = 0L
+    val ggufModelTensorCount: Long = 0L,
+    val arjunAutoSaveSummaries: Boolean = false,
+    val lowRamModeEnabled: Boolean = true
 )
 
 class RavanPreferences(private val context: Context) {
@@ -79,6 +81,8 @@ class RavanPreferences(private val context: Context) {
         val GGUF_CTX = intPreferencesKey("gguf_model_context_len")
         val GGUF_VER = intPreferencesKey("gguf_model_version")
         val GGUF_TENSORS = longPreferencesKey("gguf_model_tensor_count")
+        val ARJUN_AUTO_SAVE = booleanPreferencesKey("arjun_auto_save_summaries")
+        val LOW_RAM_MODE = booleanPreferencesKey("low_ram_mode_enabled")
     }
 
     val settingsFlow: Flow<RavanSettingsState> = context.ravanPrefsStore.data.map { prefs ->
@@ -115,7 +119,9 @@ class RavanPreferences(private val context: Context) {
             ggufModelQuant = prefs[Keys.GGUF_QUANT] ?: "",
             ggufModelContextLen = prefs[Keys.GGUF_CTX] ?: 0,
             ggufModelVersion = prefs[Keys.GGUF_VER] ?: 0,
-            ggufModelTensorCount = prefs[Keys.GGUF_TENSORS] ?: 0L
+            ggufModelTensorCount = prefs[Keys.GGUF_TENSORS] ?: 0L,
+            arjunAutoSaveSummaries = prefs[Keys.ARJUN_AUTO_SAVE] ?: false,
+            lowRamModeEnabled = prefs[Keys.LOW_RAM_MODE] ?: true
         )
     }
 
@@ -277,5 +283,13 @@ class RavanPreferences(private val context: Context) {
             it.remove(Keys.GGUF_VER)
             it.remove(Keys.GGUF_TENSORS)
         }
+    }
+
+    suspend fun setArjunAutoSaveSummaries(enabled: Boolean) {
+        context.ravanPrefsStore.edit { it[Keys.ARJUN_AUTO_SAVE] = enabled }
+    }
+
+    suspend fun setLowRamMode(enabled: Boolean) {
+        context.ravanPrefsStore.edit { it[Keys.LOW_RAM_MODE] = enabled }
     }
 }

@@ -1,17 +1,17 @@
 package com.example.ui.components
 
-import android.content.Intent
+import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,12 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,39 +50,40 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.core.EncryptedVaultHelper
 import com.example.ui.theme.RavanBgDeep
 import com.example.ui.theme.RavanBlue
-import com.example.ui.theme.RavanBorderGlow
 import com.example.ui.theme.RavanCyan
+import com.example.ui.theme.RavanGreen
+import com.example.ui.theme.RavanRed
 import com.example.ui.theme.RavanSurface
 import com.example.ui.theme.RavanTextPrimary
 import com.example.ui.theme.RavanTextSecondary
 
-private fun hasEnrolledBiometric(context: android.content.Context): Boolean {
+private fun hasStrongEnrolledBiometric(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val mgr = context.getSystemService(BiometricManager::class.java)
-        mgr?.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
-        ) == BiometricManager.BIOMETRIC_SUCCESS
+        mgr?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
     } else {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
     }
 }
 
 /**
- * Fingerprint app lock screen with a temporary Continue Without Fingerprint button
- * enabled for preview/testing. Auto-prompts native Android BiometricPrompt when enrolled.
+ * Minimal, strict biometric lock screen shown only when opening RAVAN.
+ * Fails closed: no bypass button and no settings launcher are provided.
+ * Unlocks strictly on BIOMETRIC_STRONG success after verifying the Keystore AES-256-GCM key.
  */
 @Composable
 fun BiometricLockScreen(
-    hasPendingShare: Boolean = false,
     onUnlocked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -93,81 +93,85 @@ fun BiometricLockScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var canAuthenticate by remember { mutableStateOf(hasEnrolledBiometric(context)) }
+    var canAuthenticate by remember { mutableStateOf(hasStrongEnrolledBiometric(context)) }
+    var activeSignal by remember { mutableStateOf<CancellationSignal?>(null) }
 
-    // Re-check fingerprint enrollment when returning from Android Security Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                canAuthenticate = hasEnrolledBiometric(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> canAuthenticate = hasStrongEnrolledBiometric(context)
+                Lifecycle.Event.ON_PAUSE -> {
+                    activeSignal?.cancel()
+                    activeSignal = null
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    fun openSecuritySettings() {
-        val intent = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        onDispose {
+            activeSignal?.cancel()
+            activeSignal = null
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
-        runCatching { context.startActivity(intent) }
-            .onFailure {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    )
-                }
-            }
     }
 
     fun triggerFingerprint() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            errorMessage = "Fingerprint unlock requires Android 9 (API 28) or newer."
+            errorMessage = "Requires Android 9 or newer."
             return
         }
-        if (!hasEnrolledBiometric(context)) {
+        if (!hasStrongEnrolledBiometric(context)) {
             canAuthenticate = false
-            errorMessage = "No fingerprint enrolled. Add one in Android Settings → Security."
             return
         }
         try {
+            activeSignal?.cancel()
+            val signal = CancellationSignal()
+            activeSignal = signal
             errorMessage = null
-            val prompt = BiometricPrompt.Builder(context)
+
+            val builder = BiometricPrompt.Builder(context)
                 .setTitle("Unlock RAVAN")
-                .setSubtitle(
-                    if (hasPendingShare) "Verify fingerprint to open shared content in RAVAN"
-                    else "Use your fingerprint to access encrypted chats & memory"
-                )
                 .setNegativeButton("Cancel", ContextCompat.getMainExecutor(context)) { _, _ ->
-                    errorMessage = "Fingerprint cancelled. Tap below to retry."
+                    errorMessage = "Cancelled. Tap to retry."
                 }
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                builder.setConfirmationRequired(true)
+            }
+            val prompt = builder.build()
             prompt.authenticate(
-                CancellationSignal(),
+                signal,
                 ContextCompat.getMainExecutor(context),
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
                         super.onAuthenticationSucceeded(result)
+                        activeSignal = null
+                        if (!EncryptedVaultHelper.verifyVaultKeyAvailable()) {
+                            errorMessage = "Vault key unavailable."
+                            return
+                        }
                         onUnlocked()
                     }
+
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                         super.onAuthenticationError(errorCode, errString)
-                        errorMessage = errString?.toString() ?: "Authentication error ($errorCode)."
+                        activeSignal = null
+                        errorMessage = errString?.toString() ?: "Authentication error."
                     }
+
                     override fun onAuthenticationFailed() {
                         super.onAuthenticationFailed()
-                        errorMessage = "Fingerprint not recognized. Try again."
+                        errorMessage = "Not recognized. Try again."
                     }
                 }
             )
         } catch (e: Exception) {
-            errorMessage = e.localizedMessage ?: "Fingerprint sensor unavailable."
+            activeSignal = null
+            errorMessage = e.localizedMessage ?: "Sensor unavailable."
         }
     }
 
-    // Automatically launch native fingerprint prompt on app open when sensor is enrolled
     LaunchedEffect(canAuthenticate) {
         if (canAuthenticate) {
             triggerFingerprint()
@@ -175,125 +179,131 @@ fun BiometricLockScreen(
     }
 
     val gateScroll = rememberScrollState()
+    val statusColor = if (canAuthenticate) RavanGreen else RavanRed
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(Color(0xFF040B1A), RavanBgDeep))
-            )
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .ravanVerticalScrollbar(gateScroll)
-            .verticalScroll(gateScroll)
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center
+            .background(Brush.verticalGradient(listOf(Color(0xFF040B1A), RavanBgDeep)))
     ) {
-        Surface(
-            color = RavanSurface,
-            shape = RoundedCornerShape(28.dp),
-            border = BorderStroke(1.dp, RavanBorderGlow.copy(alpha = 0.6f)),
+        RavanAmbientDepthBackdrop(accent = if (canAuthenticate) RavanCyan else RavanBlue)
+
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 440.dp)
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .ravanVerticalScrollbar(gateScroll)
+                .verticalScroll(gateScroll)
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 28.dp, vertical = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+            Surface(
+                color = RavanSurface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(28.dp),
+                border = BorderStroke(
+                    1.2.dp,
+                    ravanGlassBorderBrush(if (canAuthenticate) RavanCyan else RavanRed, alpha = 0.65f)
+                ),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(CircleShape)
-                        .background(RavanBlue.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier.padding(horizontal = 26.dp, vertical = 30.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Fingerprint,
-                        contentDescription = "Fingerprint lock",
-                        tint = RavanCyan,
-                        modifier = Modifier.size(48.dp)
-                    )
-                }
+                    Surface(
+                        color = statusColor.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "AUTHORIZATION REQUIRED",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = statusColor
+                            )
+                        }
+                    }
 
-                Text(
-                    text = "RAVAN is Locked",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = RavanTextPrimary
-                )
-                Text(
-                    text = if (hasPendingShare) {
-                        "Shared content is waiting securely. Verify your fingerprint to open and inspect it in RAVAN."
-                    } else {
-                        "Fingerprint authentication is required to unlock your encrypted chats, notes, and projects."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = RavanTextSecondary,
-                    textAlign = TextAlign.Center
-                )
+                    Box(
+                        modifier = Modifier.size(116.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RavanMiniCrystal3D(
+                            accent = if (canAuthenticate) RavanCyan else RavanBlue,
+                            secondary = RavanBlue,
+                            active = canAuthenticate,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(RavanBgDeep.copy(alpha = 0.85f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fingerprint,
+                                contentDescription = "Fingerprint lock",
+                                tint = RavanCyan,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                    }
 
-                if (errorMessage != null) {
                     Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RavanCyan,
-                        textAlign = TextAlign.Center
+                        text = "RAVAN is Locked",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = RavanTextPrimary
                     )
-                }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = { triggerFingerprint() },
-                    enabled = canAuthenticate,
-                    colors = ButtonDefaults.buttonColors(containerColor = RavanBlue),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("fingerprint_unlock_button")
-                ) {
-                    Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = Color.White)
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text("Unlock with Fingerprint", color = Color.White)
-                }
-
-                OutlinedButton(
-                    onClick = onUnlocked,
-                    border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("preview_continue_button")
-                ) {
-                    Text("Continue Without Fingerprint", color = RavanCyan)
-                }
-
-                if (!canAuthenticate) {
                     Text(
-                        text = "No fingerprint is enrolled on this device. Set up a fingerprint in Android Settings → Security to open RAVAN.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (canAuthenticate) {
+                            "Verify your fingerprint to open RAVAN."
+                        } else {
+                            "No fingerprint enrolled."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
                         color = RavanTextSecondary,
                         textAlign = TextAlign.Center
                     )
-                    OutlinedButton(
-                        onClick = { openSecuritySettings() },
-                        border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.6f)),
+
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RavanRed,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Button(
+                        onClick = { triggerFingerprint() },
+                        enabled = canAuthenticate,
+                        colors = ButtonDefaults.buttonColors(containerColor = RavanBlue),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("open_security_settings_button")
+                            .height(50.dp)
+                            .testTag("fingerprint_unlock_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = null,
-                            tint = RavanCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = Color.White)
                         Spacer(modifier = Modifier.size(8.dp))
-                        Text("Open Security Settings", color = RavanCyan)
+                        Text("Unlock with Fingerprint", color = Color.White)
                     }
                 }
             }

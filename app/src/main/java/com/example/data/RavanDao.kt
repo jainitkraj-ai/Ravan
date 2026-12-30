@@ -38,6 +38,9 @@ interface RavanDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(msg: ChatMessageEntity): Long
 
+    @Query("UPDATE chat_messages SET responseText = :encryptedResponse, sourceRef = :sourceRef WHERE id = :id")
+    suspend fun updateMessageResponse(id: Long, encryptedResponse: String, sourceRef: String?)
+
     @Query("UPDATE chat_messages SET promptDeleted = 1, promptText = '' WHERE id = :id")
     suspend fun deletePromptOnly(id: Long)
 

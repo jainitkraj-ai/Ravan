@@ -145,6 +145,23 @@ class RavanRepository(
         return msgId
     }
 
+    suspend fun updateMessageContinuation(
+        messageId: Long,
+        stitchedResponseRaw: String,
+        sourceRef: String?
+    ): Boolean {
+        val masked = SensitiveDataMasker.mask(stitchedResponseRaw)
+        val encryptedResponse = try {
+            EncryptedVaultHelper.encrypt(masked.sanitizedText)
+        } catch (_: IllegalStateException) {
+            logActivity("security", "Continuation not saved: vault encryption failed.")
+            onEncryptionFailure?.invoke("Continuation not saved: encryption failed.")
+            return false
+        }
+        dao.updateMessageResponse(messageId, encryptedResponse, sourceRef)
+        return true
+    }
+
     suspend fun deletePromptOnly(messageId: Long) {
         dao.deletePromptOnly(messageId)
         logActivity("did", "Deleted prompt only from encrypted chat (response preserved).")

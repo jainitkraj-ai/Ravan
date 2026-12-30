@@ -10,6 +10,12 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
+build/
+app/build/
+.build-outputs/
+.aistudio/
+*.apk
+*.aab
 /captures
 .externalNativeBuild
 .cxx
@@ -17,3 +23,6 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Vendored llama.cpp (~200 MB) — restore pinned v1.2.0 via scripts/setup_llama_cpp.sh or .ps1
+app/src/main/cpp/llama.cpp/

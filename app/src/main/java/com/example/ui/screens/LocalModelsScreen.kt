@@ -5,7 +5,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,17 +37,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.DeviceResourceSnapshot
 import com.example.core.GgufFitEvaluator
 import com.example.core.GgufRamFit
 import com.example.core.RavanStatus
 import com.example.data.RavanSettingsState
 import com.example.ui.components.FirebaseRequiredNoticeBanner
+import com.example.ui.components.RavanMiniCrystal3D
 import com.example.ui.components.RavanTopBar
+import com.example.ui.components.ravanGlassBorderBrush
 import com.example.ui.components.ravanVerticalScrollbar
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.RavanAmber
@@ -55,6 +62,7 @@ import com.example.ui.theme.RavanBorderGlow
 import com.example.ui.theme.RavanBorderSubtle
 import com.example.ui.theme.RavanCyan
 import com.example.ui.theme.RavanGreen
+import com.example.ui.theme.RavanGreenBg
 import com.example.ui.theme.RavanRed
 import com.example.ui.theme.RavanSurface
 import com.example.ui.theme.RavanSurfaceElevated
@@ -128,6 +136,66 @@ fun LocalModelsScreen(
             FirebaseRequiredNoticeBanner(
                 text = "On-Device Mode Active — Processing, RAG recall, memory, voice, and screen tools stay private on your device."
             )
+
+            // 3D Isolation Architecture Banner: Model Weights <-> ARJUN Link <-> Encrypted Vault
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, ravanGlassBorderBrush(RavanCyan, alpha = 0.55f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(Color(0xFF06152C), RavanSurface, Color(0xFF072326))
+                            )
+                        )
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    RavanMiniCrystal3D(
+                        accent = RavanCyan,
+                        secondary = RavanBlue,
+                        active = isModelLoaded || isLoadingModel,
+                        modifier = Modifier.size(54.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Weights & Vault Isolated",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = RavanCyan
+                        )
+                        Text(
+                            text = "llama.cpp v1.2.0 never accesses ARJUN keys or DB files. Only query-matched snippets pass as untrusted context.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RavanTextSecondary
+                        )
+                    }
+                    Surface(
+                        color = RavanGreenBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.8.dp, RavanGreen.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "SAFE",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = RavanGreen,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
 
             // GGUF Model Vault Card (zero-duplicate SAF link + real binary GGUF header parser)
             Surface(

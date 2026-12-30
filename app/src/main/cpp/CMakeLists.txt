@@ -7,7 +7,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(LLAMA_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp")
 if(NOT EXISTS "${LLAMA_CPP_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "llama.cpp source not found at ${LLAMA_CPP_DIR}. Run: bash scripts/setup_llama_cpp.sh")
+    message(FATAL_ERROR "llama.cpp source not found at ${LLAMA_CPP_DIR}. Run 'bash scripts/setup_llama_cpp.sh' (macOS/Linux/Git Bash) or 'powershell -ExecutionPolicy Bypass -File scripts/setup_llama_cpp.ps1' (Windows).")
 endif()
 
 # Disable desktop/network/test targets so ARM64 Android builds stay minimal and offline
@@ -22,7 +22,6 @@ set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama_build" EXCLUDE_FROM_ALL)
 

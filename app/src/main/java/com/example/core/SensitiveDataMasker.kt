@@ -6,7 +6,7 @@ package com.example.core
  */
 object SensitiveDataMasker {
     private val passwordPattern = Regex(
-        pattern = "(?i)(?<!generate\\s)(?<!create\\s)(?<!make\\s)(?<!random\\s)(password|passwd|pwd|passcode|pin|secret|api[_\\s-]?key)(?:\\s*[:=]\\s*|\\s+is\\s+)(\\S+)",
+        pattern = "(?i)(?<!generate\\s)(?<!create\\s)(?<!make\\s)(?<!random\\s)(password|passwd|pwd|passcode|pin|secret|api[_\\s-]?key|access[_\\s-]?token|auth[_\\s-]?token|token)(?:\\s*[:=]\\s*|\\s+is\\s+)(\\S+)",
     )
     private val otpPattern = Regex(
         pattern = "(?i)(otp|verification\\s*code|one[\\s-]?time\\s*password|cvv|cvc)(?:\\s*[:=]\\s*|\\s+is\\s+|\\s+)(\\d{3,8}\\b)"

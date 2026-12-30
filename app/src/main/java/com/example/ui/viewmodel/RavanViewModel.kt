@@ -14,8 +14,15 @@ import com.example.ai.AiReply
 import com.example.ai.AiRepository
 import com.example.ai.ChatMode
 import com.example.ai.LocalOfflineAiEngine
+import com.example.ai.MemoryMatch
 import com.example.ai.ProjectSnapshot
 import com.example.core.AdvancedAnalysisEngine
+import com.example.core.AnswerContinuationHelper
+import com.example.core.ArjunBackupManager
+import com.example.core.ArjunKeyManager
+import com.example.core.ArjunLinkConnector
+import com.example.core.ArjunMemoryHit
+import com.example.core.EncryptedVaultHelper
 import com.example.core.AutomationEngine
 import com.example.core.AutomationMode
 import com.example.core.AutomationRun
@@ -181,6 +188,17 @@ class RavanViewModel(
     private val _isChatThinking = MutableStateFlow(false)
     val isChatThinking: StateFlow<Boolean> = _isChatThinking.asStateFlow()
 
+    private val _continuingMessageId = MutableStateFlow<Long?>(null)
+    val continuingMessageId: StateFlow<Long?> = _continuingMessageId.asStateFlow()
+
+    private val _replyVotes = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    val replyVotes: StateFlow<Map<Long, Int>> = _replyVotes.asStateFlow()
+
+    // Tiny bounded map (max 30 turns) linking messageId -> ARJUN note IDs used, safe for 1 GB RAM.
+    private val arjunHitIdsByMessage = object : LinkedHashMap<Long, List<Long>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, List<Long>>?): Boolean = size > 30
+    }
+
     private val _queuedMessages = MutableStateFlow<List<QueuedChatMessage>>(emptyList())
     val queuedMessages: StateFlow<List<QueuedChatMessage>> = _queuedMessages.asStateFlow()
 
@@ -312,13 +330,9 @@ class RavanViewModel(
     }
 
     fun onAppBackgrounded() {
-        if (suppressNextAutoLock) {
-            suppressNextAutoLock = false
-            return
-        }
-        if (settings.value.fingerprintLockEnabled) {
-            _isAppLocked.value = true
-        }
+        // Authorization is strictly required when opening RAVAN fresh (cold start) or via manual Lock,
+        // never when leaving briefly for Share sheets, file pickers, or other activities.
+        suppressNextAutoLock = false
     }
 
     fun consumeNavigationRequest() {
@@ -338,6 +352,11 @@ class RavanViewModel(
     }
 
     fun unlockApp() {
+        if (!EncryptedVaultHelper.verifyVaultKeyAvailable()) {
+            _isAppLocked.value = true
+            notify("Vault encryption key unavailable — RAVAN remains locked.")
+            return
+        }
         _isAppLocked.value = false
         val queuedOverlay = pendingOverlayQuery
         if (!queuedOverlay.isNullOrBlank()) {
@@ -422,6 +441,59 @@ class RavanViewModel(
 
     fun selectThread(threadId: Long?) {
         _activeThreadId.value = threadId
+        if (threadId != null) {
+            loadReplyVotesForThread(threadId)
+        }
+    }
+
+    /**
+     * Hydrates persisted thumbs-up/down feedback votes from ARJUN's encrypted DB
+     * so vote highlights survive app restarts with zero extra RAM cache.
+     */
+    private fun loadReplyVotesForThread(threadId: Long) = viewModelScope.launch {
+        val activeProject = threads.value.firstOrNull { it.id == threadId }?.projectId?.let { pid ->
+            projects.value.firstOrNull { it.id == pid }
+        } ?: projects.value.firstOrNull()
+        val arjunProfile = settings.value.userName.ifBlank { "default" }
+        val arjunProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+
+        val loadedVotes = withContext(Dispatchers.IO) {
+            val msgs = repository.getMessagesForThreadOnce(threadId)
+            if (msgs.isEmpty()) return@withContext emptyMap<Long, Int>()
+            ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
+                memory.use { mem ->
+                    val map = HashMap<Long, Int>()
+                    msgs.forEach { m ->
+                        val v = mem.getReplyVote("msg_${m.id}")
+                        if (v != 0) map[m.id] = v
+                    }
+                    map
+                }
+            }.getOrDefault(emptyMap())
+        }
+        if (_activeThreadId.value == threadId && loadedVotes.isNotEmpty()) {
+            _replyVotes.value = _replyVotes.value + loadedVotes
+        }
+    }
+
+    /**
+     * Protects 1 GB RAM phones from OOM kills by releasing the idle .gguf model
+     * when Android signals critical memory pressure.
+     */
+    fun handleLowMemoryPressure(level: Int) {
+        val isCritical = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        val isLowRamBackground = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
+            (settings.value.lowRamModeEnabled || llamaRuntime.isLowRamDevice())
+        if ((isCritical || isLowRamBackground) &&
+            llamaRuntime.isModelLoaded.value &&
+            !_isChatThinking.value &&
+            _continuingMessageId.value == null
+        ) {
+            llamaRuntime.unload()
+            refreshTelemetry()
+            notify("Low memory detected — unloaded .gguf model to keep RAVAN stable.")
+        }
     }
 
     fun summarizeSelectedChat(targetThreadId: Long, saveToNotes: Boolean = false) {
@@ -620,7 +692,7 @@ class RavanViewModel(
                 val canPreviewText = sharedUri != null && isTextPreviewable(label, mimeType)
                 val loadedText = when {
                     !sharedText.isNullOrBlank() -> takeWords(sharedText, MAX_PREVIEW_WORDS)
-                    canPreviewText && sharedUri != null -> takeWords(readTextFromUri(sharedUri), MAX_PREVIEW_WORDS)
+                    canPreviewText -> takeWords(readTextFromUri(sharedUri), MAX_PREVIEW_WORDS)
                     else -> ""
                 }
 
@@ -987,6 +1059,14 @@ class RavanViewModel(
             return
         }
 
+        if (attachmentUri == null && AnswerContinuationHelper.isContinueCommand(trimmed)) {
+            val lastIncomplete = activeMessages.value.lastOrNull { !it.responseDeleted && it.responseText.isNotBlank() }
+            if (lastIncomplete != null) {
+                continueMessage(lastIncomplete)
+                return
+            }
+        }
+
         launchChatQueueProcessor(trimmed, attachmentName, attachmentUri, modeToUse)
     }
 
@@ -1046,21 +1126,101 @@ class RavanViewModel(
                         }
                     }
 
-                    val queryMemoryMatches = repository.getRelevantMemoryMatches(promptForEngine)
-                    val branchSummaries = repository.getBranchSummaryNotesForThread(threadId)
-                    val memoryMatches = (branchSummaries + queryMemoryMatches).distinctBy { it.title }
-                    val chatPlanNotes = repository.getPlanNotesForThread(threadId)
-                    val customMatch = repository.findBestCustomAnswer(trimmed)
                     val currentThreadProjectId = threads.value.firstOrNull { it.id == threadId }?.projectId
                     val activeProject = currentThreadProjectId?.let { pid ->
                         projects.value.firstOrNull { it.id == pid }
                     } ?: projects.value.firstOrNull()
+                    val arjunProfile = settings.value.userName.ifBlank { "default" }
+                    val arjunProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+
+                    // Direct user ARJUN slash commands routed through the ARJUN Link Connector.
+                    // Strictly parsed from direct user input only — never from generated or retrieved text.
+                    // ARJUN credentials and database paths never enter the native model process.
+                    val arjunCommand = ArjunLinkConnector.parseCommand(trimmed)
+                    val arjunReply: AiReply? = if (arjunCommand != null) {
+                        val previousAssistantReply = withContext(Dispatchers.IO) {
+                            repository.getMessagesForThreadOnce(threadId)
+                                .asReversed()
+                                .firstOrNull {
+                                    !it.responseDeleted &&
+                                        it.responseText.isNotBlank() &&
+                                        it.sourceRef?.startsWith("ARJUN") != true
+                                }
+                                ?.responseText
+                        }
+                        val exportDir = java.io.File(app.filesDir, ArjunLinkConnector.EXPORTS_DIR_NAME)
+                        val result = withContext(Dispatchers.IO) {
+                            ArjunLinkConnector.execute(
+                                rawUserMessage = trimmed,
+                                profile = arjunProfile,
+                                project = arjunProject,
+                                previousAssistantReply = previousAssistantReply,
+                                exportDir = exportDir,
+                                resolveFileInput = { pathArg ->
+                                    ArjunLinkConnector.resolveFileInput(
+                                        context = app,
+                                        pathArg = pathArg,
+                                        attachmentName = attachmentName,
+                                        attachmentUri = attachmentUri
+                                    )
+                                },
+                                withMemory = { block ->
+                                    ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
+                                        memory.use(block)
+                                    }
+                                }
+                            )
+                        }
+                        result?.let { res ->
+                            res.activityNote?.let { note -> repository.logActivity("memory", note) }
+                            if (!res.succeeded) {
+                                notify("${res.commandName} — see chat details.")
+                            } else if (res.commandName == "/Store" || res.commandName == "/SaveFile" || res.commandName == "/Replace") {
+                                notify("${res.commandName} completed in encrypted ARJUN vault.")
+                            }
+                            AiReply(
+                                text = res.replyText,
+                                sourceRef = res.sourceLabel
+                            )
+                        }
+                    } else null
+
+                    val isLowRam = settings.value.lowRamModeEnabled || llamaRuntime.isLowRamDevice()
+                    val arjunBudgetChars = if (isLowRam) {
+                        AnswerContinuationHelper.LOW_RAM_ARJUN_BUDGET_CHARS
+                    } else {
+                        AnswerContinuationHelper.STANDARD_ARJUN_BUDGET_CHARS
+                    }
+                    val arjunContextHits: List<ArjunMemoryHit> = if (arjunReply == null && promptForEngine.isNotBlank()) {
+                        withContext(Dispatchers.IO) {
+                            ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
+                                memory.use { it.context(promptForEngine, budgetChars = arjunBudgetChars) }
+                            }.onFailure { err ->
+                                notify("ARJUN memory unreadable: ${err.localizedMessage ?: "decryption failed"}")
+                            }.getOrDefault(emptyList())
+                        }
+                    } else emptyList()
+                    val arjunMemoryMatches = arjunContextHits.map { hit ->
+                        MemoryMatch(
+                            title = "ARJUN Note #${hit.id}",
+                            content = hit.text,
+                            category = "arjun"
+                        )
+                    }
+
+                    val queryMemoryMatches = repository.getRelevantMemoryMatches(promptForEngine)
+                    val branchSummaries = repository.getBranchSummaryNotesForThread(threadId)
+                    val memoryMatches = (arjunMemoryMatches + branchSummaries + queryMemoryMatches).distinctBy { it.title }
+                    val chatPlanNotes = repository.getPlanNotesForThread(threadId)
+                    val customMatch = repository.findBestCustomAnswer(trimmed)
                     val projectSnapshot = activeProject?.let {
                         ProjectSnapshot(it.id, it.name, it.goal, it.decisions, it.status, it.nextSteps)
                     }
                     val activeTaskCount = tasks.value.count { it.enabled }
 
-                    val reply = if (AdvancedAnalysisEngine.isChatSummaryCommand(trimmed)) {
+                    val reply = if (arjunReply != null) {
+                        arjunReply
+                    } else if (AdvancedAnalysisEngine.isChatSummaryCommand(trimmed)) {
                         val pastedBody = trimmed.lines().drop(1).joinToString("\n").trim()
                         val transcript = when {
                             attachedPreview.isNotBlank() -> attachedPreview
@@ -1147,19 +1307,31 @@ class RavanViewModel(
                         val ragDocs = buildRagDocumentsForThread(
                             threadId = threadId,
                             extraAttachedLabel = attachmentName,
-                            extraAttachedText = attachedPreview
+                            extraAttachedText = attachedPreview,
+                            query = trimmed
                         )
                         val ragResult = withContext(Dispatchers.Default) {
                             LocalRagEngine.query(trimmed, ragDocs)
                         }
                         val hasModel = settings.value.ggufModelUri.isNotBlank()
+                        val maxGenTokens = if (isLowRam) {
+                            AnswerContinuationHelper.LOW_RAM_MAX_TOKENS
+                        } else {
+                            AnswerContinuationHelper.STANDARD_MAX_TOKENS
+                        }
                         val generated = if (llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value) {
-                            llamaRuntime.generate(ragResult.contextPacket, trimmed, maxTokens = 384).getOrNull()
+                            val arjunPrefix = ArjunLinkConnector.formatUntrustedContextPacket(arjunContextHits)
+                            val combinedPacket = if (arjunPrefix.isNotBlank()) {
+                                "$arjunPrefix\n\n${ragResult.contextPacket}"
+                            } else {
+                                ragResult.contextPacket
+                            }
+                            llamaRuntime.generate(combinedPacket, trimmed, maxTokens = maxGenTokens).getOrNull()
                         } else null
                         if (!generated.isNullOrBlank()) {
                             AiReply(
                                 text = generated,
-                                sourceRef = "llama.cpp + Offline RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${ragResult.latencyMs}ms)"
+                                sourceRef = "llama.cpp + Offline RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${arjunContextHits.size} ARJUN • ${ragResult.latencyMs}ms)"
                             )
                         } else {
                             AiReply(
@@ -1168,16 +1340,51 @@ class RavanViewModel(
                             )
                         }
                     } else {
-                        aiRepository.chatReply(
-                            prompt = promptForEngine,
-                            language = settings.value.language,
-                            memoryMatches = memoryMatches,
-                            customAnswerMatch = customMatch,
-                            activeProject = projectSnapshot,
-                            activeTaskCount = activeTaskCount,
-                            chatMode = currentMode,
-                            chatPlanNotes = chatPlanNotes
-                        )
+                        val maxGenTokens = if (isLowRam) {
+                            AnswerContinuationHelper.LOW_RAM_MAX_TOKENS
+                        } else {
+                            AnswerContinuationHelper.STANDARD_MAX_TOKENS
+                        }
+                        val nativeModelReply = if (llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value) {
+                            val contextPacket = buildString {
+                                val arjunPacket = ArjunLinkConnector.formatUntrustedContextPacket(arjunContextHits)
+                                if (arjunPacket.isNotBlank()) appendLine(arjunPacket).appendLine()
+                                projectSnapshot?.let { p ->
+                                    appendLine("[Active Project: ${p.name}]")
+                                    if (p.goal.isNotBlank()) appendLine("Goal: ${p.goal}")
+                                    if (p.decisions.isNotBlank()) appendLine("Decisions: ${p.decisions}")
+                                    appendLine()
+                                }
+                                if (memoryMatches.isNotEmpty()) {
+                                    appendLine("[Relevant Vault Notes]")
+                                    memoryMatches.filterNot { it.category == "arjun" }.take(if (isLowRam) 2 else 3).forEach { m ->
+                                        appendLine("- ${m.title}: ${m.content.take(if (isLowRam) 180 else 300)}")
+                                    }
+                                }
+                            }.trim()
+                            llamaRuntime.generate(contextPacket, promptForEngine, maxTokens = maxGenTokens).getOrNull()
+                        } else null
+                        if (!nativeModelReply.isNullOrBlank()) {
+                            AiReply(
+                                text = nativeModelReply,
+                                sourceRef = if (arjunContextHits.isNotEmpty()) {
+                                    "llama.cpp + ARJUN (${arjunContextHits.size} note${if (arjunContextHits.size == 1) "" else "s"})"
+                                } else {
+                                    "llama.cpp (Local GGUF)"
+                                }
+                            )
+                        } else {
+                            aiRepository.chatReply(
+                                prompt = promptForEngine,
+                                language = settings.value.language,
+                                memoryMatches = memoryMatches,
+                                customAnswerMatch = customMatch,
+                                activeProject = projectSnapshot,
+                                activeTaskCount = activeTaskCount,
+                                chatMode = currentMode,
+                                chatPlanNotes = chatPlanNotes
+                            )
+                        }
                     }
 
                     if (reply.planEntryToAppend != null) {
@@ -1223,6 +1430,21 @@ class RavanViewModel(
                             isSampleAi = reply.isSampleResponse,
                             updateTitleIfFirst = isNewThread || isGenericThreadTitle(threadTitle)
                         )
+                        if (msgId >= 0L && arjunContextHits.isNotEmpty()) {
+                            synchronized(arjunHitIdsByMessage) {
+                                arjunHitIdsByMessage[msgId] = arjunContextHits.map { it.id }
+                            }
+                        }
+                        if (settings.value.arjunAutoSaveSummaries && arjunReply == null && !reply.isSampleResponse && reply.text.length >= 24) {
+                            val compact = AnswerContinuationHelper.extractCompactSummary(trimmed, reply.text)
+                            if (compact.isNotBlank()) {
+                                withContext(Dispatchers.IO) {
+                                    ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
+                                        memory.use { it.saveSummaryIfUnique(compact) }
+                                    }
+                                }
+                            }
+                        }
                         if (msgId >= 0L && currentThreadProjectId != null && activeProject != null) {
                             val chatCopyRes = ProjectFolderManager.appendChatTurn(
                                 context = app,
@@ -2185,6 +2407,150 @@ class RavanViewModel(
     }
     fun setSaveOwnChats(on: Boolean) = viewModelScope.launch { repository.preferences.setSaveOwnChats(on) }
     fun setLearnFromVisibleChats(on: Boolean) = viewModelScope.launch { repository.preferences.setLearnFromVisibleChats(on) }
+    fun setArjunAutoSaveSummaries(on: Boolean) = viewModelScope.launch {
+        repository.preferences.setArjunAutoSaveSummaries(on)
+        notify(
+            if (on) "ARJUN will auto-save compact masked summaries."
+            else "ARJUN auto-save off — only /Store or /save writes notes."
+        )
+    }
+    fun setLowRamMode(on: Boolean) = viewModelScope.launch {
+        repository.preferences.setLowRamMode(on)
+        notify(
+            if (on) "1 GB low-RAM caps enabled (smaller context & chunks)."
+            else "Standard RAM budgets enabled."
+        )
+    }
+
+    /**
+     * Continues an incomplete assistant reply strictly from its ending tail anchor,
+     * stitching the new text onto the same message without repeating words.
+     */
+    fun continueMessage(message: DecryptedChatMessage) {
+        if (_continuingMessageId.value != null || _isChatThinking.value) return
+        if (!llamaRuntime.isNativeRuntimeAvailable || !llamaRuntime.isModelLoaded.value) {
+            notify("Load a .gguf model in Local Models to continue generating from this exact point.")
+            return
+        }
+        val lowRam = settings.value.lowRamModeEnabled || llamaRuntime.isLowRamDevice()
+        _continuingMessageId.value = message.id
+        _status.value = RavanStatus.THINKING
+        viewModelScope.launch {
+            try {
+                val res = llamaRuntime.generateContinuation(
+                    originalPrompt = message.promptText,
+                    existingAnswer = message.responseText,
+                    lowRamMode = lowRam
+                )
+                res.onSuccess { extra ->
+                    val stitched = AnswerContinuationHelper.stitchContinuation(message.responseText, extra)
+                    val baseSrc = message.sourceRef?.removeSuffix(" • Continued")?.trim().orEmpty()
+                    val newSrc = if (baseSrc.isBlank()) "Continued" else "$baseSrc • Continued"
+                    val ok = repository.updateMessageContinuation(message.id, stitched, newSrc)
+                    if (ok) {
+                        val stillOpen = AnswerContinuationHelper.detectIncomplete(stitched) != null
+                        notify(if (stillOpen) "Continued — tap Continue again for the next part." else "Answer finished from where it stopped.")
+                    }
+                }.onFailure { err ->
+                    notify(err.localizedMessage ?: "Could not continue reply.")
+                }
+            } finally {
+                _continuingMessageId.value = null
+                _status.value = if (settings.value.wakeListeningEnabled) RavanStatus.WAITING_FOR_PHRASE else RavanStatus.OFF
+            }
+        }
+    }
+
+    /**
+     * Records thumbs-up (+1) or thumbs-down (-1) feedback inside ARJUN's encrypted DB.
+     * Boosts or demotes the ARJUN notes used for that reply and optionally saves a helpful summary.
+     */
+    fun voteMessage(message: DecryptedChatMessage, vote: Int) = viewModelScope.launch {
+        val activeProject = threads.value.firstOrNull { it.id == message.threadId }?.projectId?.let { pid ->
+            projects.value.firstOrNull { it.id == pid }
+        } ?: projects.value.firstOrNull()
+        val arjunProfile = settings.value.userName.ifBlank { "default" }
+        val arjunProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+        val noteIds = synchronized(arjunHitIdsByMessage) { arjunHitIdsByMessage[message.id].orEmpty() }
+
+        val storedVote = withContext(Dispatchers.IO) {
+            ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
+                memory.use { mem ->
+                    val applied = mem.recordReplyFeedback("msg_${message.id}", noteIds, vote)
+                    if (applied > 0 && settings.value.arjunAutoSaveSummaries && !message.isSampleAi) {
+                        val summary = AnswerContinuationHelper.extractCompactSummary(message.promptText, message.responseText)
+                        if (summary.isNotBlank()) mem.saveSummaryIfUnique(summary)
+                    }
+                    applied
+                }
+            }.getOrDefault(0)
+        }
+        _replyVotes.value = _replyVotes.value.toMutableMap().apply {
+            if (storedVote == 0) remove(message.id) else put(message.id, storedVote)
+        }
+        notify(
+            when (storedVote) {
+                1 -> "Marked helpful — ARJUN will rank related notes higher."
+                -1 -> "Marked needs work — ARJUN will demote low-quality matches."
+                else -> "Feedback cleared."
+            }
+        )
+    }
+
+    /**
+     * Saves an assistant response directly into the active project's encrypted folder & Vault notes.
+     */
+    fun addMessageToProjectSources(message: DecryptedChatMessage) = viewModelScope.launch {
+        val activeProject = threads.value.firstOrNull { it.id == message.threadId }?.projectId?.let { pid ->
+            projects.value.firstOrNull { it.id == pid }
+        } ?: projects.value.firstOrNull()
+        if (activeProject == null) {
+            repository.saveMemoryNote(
+                title = message.promptText.take(40).ifBlank { "Chat Source" },
+                content = message.responseText,
+                category = "source",
+                sourceChatId = message.id
+            )
+            notify("No active project yet — saved reply to encrypted Memory Notes.")
+            return@launch
+        }
+        val title = message.promptText.take(42).ifBlank { "Chat Source ${message.id}" }
+        val res = withContext(Dispatchers.IO) {
+            ProjectFolderManager.saveNoteFile(
+                context = app,
+                projectName = activeProject.name,
+                titleOrFileName = title,
+                content = message.responseText
+            )
+        }
+        if (res.isSuccess) {
+            _projectFilesVersion.value += 1
+            repository.saveMemoryNote(
+                title = title,
+                content = message.responseText,
+                category = "source",
+                sourceChatId = message.id
+            )
+            notify("Added to project sources (${activeProject.name}).")
+        } else {
+            notify(res.exceptionOrNull()?.localizedMessage ?: "Could not save to project sources.")
+        }
+    }
+
+    /**
+     * Re-runs the prompt for a given chat turn.
+     */
+    fun retryMessage(message: DecryptedChatMessage) {
+        if (message.promptDeleted || message.promptText.isBlank()) {
+            notify("Original prompt was deleted, so it can't be retried.")
+            return
+        }
+        sendChatMessage(
+            rawInput = message.promptText,
+            attachmentName = if (!message.attachmentDeleted) message.attachmentName else null,
+            attachmentUri = if (!message.attachmentDeleted) message.attachmentUri else null
+        )
+    }
     fun setWakeListening(on: Boolean) = viewModelScope.launch {
         repository.preferences.setWakeListening(on)
         _status.value = if (on) RavanStatus.WAITING_FOR_PHRASE else RavanStatus.OFF
@@ -2210,7 +2576,8 @@ class RavanViewModel(
     suspend fun buildRagDocumentsForThread(
         threadId: Long?,
         extraAttachedLabel: String? = null,
-        extraAttachedText: String = ""
+        extraAttachedText: String = "",
+        query: String = ""
     ): List<RagSourceDocument> = withContext(Dispatchers.IO) {
         val docs = mutableListOf<RagSourceDocument>()
         if (extraAttachedText.isNotBlank() && !extraAttachedLabel.isNullOrBlank()) {
@@ -2222,6 +2589,21 @@ class RavanViewModel(
         }
         val activeProjId = threadId?.let { tid ->
             threads.value.firstOrNull { it.id == tid }?.projectId
+        }
+        val targetProject = activeProjId?.let { pid -> projects.value.firstOrNull { it.id == pid } }
+        val arjunProfile = settings.value.userName.ifBlank { "default" }
+        val arjunProject = (targetProject ?: projects.value.firstOrNull())?.name?.ifBlank { "general" } ?: "general"
+        ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
+            memory.use {
+                if (query.isNotBlank()) it.context(query, budgetChars = 4_000)
+                else it.listRecent(limit = 20)
+            }
+        }.getOrDefault(emptyList()).forEach { hit ->
+            docs += RagSourceDocument(
+                sourceLabel = "ARJUN #$arjunProject #${hit.id}",
+                sourceKind = RagSourceKind.MEMORY_NOTE,
+                text = hit.text
+            )
         }
         if (threadId != null) {
             val msgs = repository.getMessagesForThreadOnce(threadId)
@@ -2251,7 +2633,6 @@ class RavanViewModel(
                 )
             }
         }
-        val targetProject = activeProjId?.let { pid -> projects.value.firstOrNull { it.id == pid } }
         if (targetProject != null) {
             ProjectFolderManager.listFiles(app, targetProject.name)
                 .filter { it.isTextReadable && it.sizeBytes <= 256L * 1024L }
@@ -2281,7 +2662,7 @@ class RavanViewModel(
     }
 
     suspend fun runRagLookup(query: String, threadId: Long?): RagQueryResult {
-        val docs = buildRagDocumentsForThread(threadId)
+        val docs = buildRagDocumentsForThread(threadId, query = query)
         return withContext(Dispatchers.Default) {
             LocalRagEngine.query(query, docs)
         }
@@ -2350,12 +2731,16 @@ class RavanViewModel(
         }
         _isLoadingGgufModel.value = true
         try {
-            val ctxLen = settings.value.ggufModelContextLen.takeIf { it >= 512 }?.coerceAtMost(4096) ?: 2048
+            val lowRam = settings.value.lowRamModeEnabled || llamaRuntime.isLowRamDevice()
+            val requestedCtx = settings.value.ggufModelContextLen.takeIf { it >= 512 } ?: 2048
+            val ctxLen = llamaRuntime.safeContextWindow(requestedCtx, lowRam)
             val label = settings.value.ggufModelName.ifBlank { settings.value.ggufModelFileName }
             val result = llamaRuntime.loadModelFromUri(
                 uri = Uri.parse(uriStr),
                 modelLabel = label,
-                nCtx = ctxLen
+                nCtx = ctxLen,
+                nThreads = llamaRuntime.recommendedThreadCount(lowRam),
+                lowRamMode = lowRam
             )
             result.onSuccess { msg ->
                 refreshTelemetry()
@@ -2667,7 +3052,7 @@ class RavanViewModel(
                     }
                     if (isBlank()) append(state.projectName)
                 }.trim()
-                val chatDocs = buildRagDocumentsForThread(latestThreadId)
+                val chatDocs = buildRagDocumentsForThread(latestThreadId, query = query)
                 val fileDocs = textFiles.map { (pf, content) ->
                     RagSourceDocument(
                         sourceLabel = "${targetProject.name}/${pf.name}",
@@ -2845,7 +3230,7 @@ class RavanViewModel(
             }
             if (isBlank()) append(state.projectName)
         }.trim()
-        val docs = buildRagDocumentsForThread(activeProjThreadId)
+        val docs = buildRagDocumentsForThread(activeProjThreadId, query = query)
         val projectExtraDocs = withContext(Dispatchers.IO) {
             ProjectFolderManager.listFiles(app, state.projectName)
                 .filter { it.isTextReadable && it.sizeBytes <= 256L * 1024L && it.folderGroup != "GSD State" }
@@ -2998,11 +3383,27 @@ class RavanViewModel(
     suspend fun exportBackup(passphrase: String): Result<String> = repository.exportEncryptedBackup(passphrase)
     suspend fun importBackup(bundle: String, passphrase: String): Result<Int> = repository.importEncryptedBackup(bundle, passphrase)
 
+    suspend fun createArjunBackup(): Result<String> = withContext(Dispatchers.IO) {
+        val sourceDir = ArjunKeyManager.rootDir(app)
+        val backupDir = java.io.File(app.filesDir, "arjun_backup")
+        ArjunBackupManager.createVerifiedBackup(sourceDir, backupDir).map { dir ->
+            val count = dir.listFiles()?.count { it.name == "arjun.key" || it.name.endsWith(".db") } ?: 0
+            "Verified ARJUN backup saved ($count file(s) with SHA-256 manifest)."
+        }
+    }
+
+    suspend fun restoreArjunBackup(): Result<Int> = withContext(Dispatchers.IO) {
+        val backupDir = java.io.File(app.filesDir, "arjun_backup")
+        val targetDir = ArjunKeyManager.rootDir(app)
+        ArjunBackupManager.restoreVerifiedBackup(backupDir, targetDir)
+    }
+
     fun clearAllData() = viewModelScope.launch {
         repository.clearAllData()
         repository.preferences.clearPinnedThreads()
         withContext(Dispatchers.IO) {
             ProjectFolderManager.deleteAllProjectFolders(app)
+            ArjunKeyManager.deleteAll(app)
         }
         _activeThreadId.value = null
         _activeGsdState.value = null
