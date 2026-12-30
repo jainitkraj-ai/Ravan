@@ -278,12 +278,20 @@ class LocalOfflineAiEngine : AiRepository {
             )
         }
 
-        // Real offline text analysis
-        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
-        val wordCount = wordsOf(text).size
-        val urls = Regex("https?://\\S+").findAll(text).map { it.value }.distinct().take(5).toList()
+        // Real offline text + ML Kit visual label analysis
+        val rawLines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val visualHeader = rawLines.firstOrNull { it.startsWith("[Visual Objects / Scenes (ML Kit):") }
+        val visualTagsText = visualHeader
+            ?.removePrefix("[Visual Objects / Scenes (ML Kit):")
+            ?.removeSuffix("]")
+            ?.trim()
+            .orEmpty()
+        val lines = rawLines.filterNot { it == visualHeader }
+        val ocrOnlyText = lines.joinToString("\n")
+        val wordCount = wordsOf(ocrOnlyText).size
+        val urls = Regex("https?://\\S+").findAll(ocrOnlyText).map { it.value }.distinct().take(5).toList()
         val questions = lines.filter { it.endsWith("?") }.take(5)
-        val topTerms = extractKeywords(text, 8)
+        val topTerms = extractKeywords(ocrOnlyText, 8)
         val qWords = wordsOf(question).filter { it.length >= 3 }.toSet()
         val matchingLines = if (qWords.isNotEmpty() && !question.lowercase().contains("explain this screen")) {
             lines.filter { ln ->
@@ -294,23 +302,35 @@ class LocalOfflineAiEngine : AiRepository {
 
         val summary = buildString {
             append("Offline Breakdown — \"$descriptionOrTitle\"\n")
-            append("• Stats: ${lines.size} lines • $wordCount words • ~${(wordCount / 200).coerceAtLeast(1)} min read\n")
-            if (topTerms.isNotEmpty()) append("• Key topics: ${topTerms.joinToString(", ")}\n")
-            if (urls.isNotEmpty()) append("• Links found (${urls.size}): ${urls.joinToString(", ")}\n")
-            if (matchingLines.isNotEmpty()) {
-                append("\nLines matching your question:\n")
-                matchingLines.forEachIndexed { i, ln -> append("${i + 1}. ${ln.take(150)}\n") }
-            } else {
-                append("\nPreview of key lines:\n")
-                lines.take(6).forEachIndexed { i, ln -> append("${i + 1}. ${ln.take(140)}\n") }
+            if (visualTagsText.isNotBlank()) {
+                append("• Visual tags (ML Kit): $visualTagsText\n")
             }
-            if (questions.isNotEmpty()) {
-                append("\nQuestions spotted:\n")
-                questions.forEach { append("• ${it.take(120)}\n") }
+            if (lines.isNotEmpty()) {
+                append("• Text stats: ${lines.size} lines • $wordCount words • ~${(wordCount / 200).coerceAtLeast(1)} min read\n")
+                if (topTerms.isNotEmpty()) append("• Key topics: ${topTerms.joinToString(", ")}\n")
+                if (urls.isNotEmpty()) append("• Links found (${urls.size}): ${urls.joinToString(", ")}\n")
+                if (matchingLines.isNotEmpty()) {
+                    append("\nLines matching your question:\n")
+                    matchingLines.forEachIndexed { i, ln -> append("${i + 1}. ${ln.take(150)}\n") }
+                } else {
+                    append("\nPreview of key lines:\n")
+                    lines.take(6).forEachIndexed { i, ln -> append("${i + 1}. ${ln.take(140)}\n") }
+                }
+                if (questions.isNotEmpty()) {
+                    append("\nQuestions spotted:\n")
+                    questions.forEach { append("• ${it.take(120)}\n") }
+                }
+            } else if (visualTagsText.isNotBlank()) {
+                append("\nNo readable text found in this frame. Identified objects/scenes above using offline ML Kit Image Labeling.")
             }
         }.trim()
 
-        return AiReply(text = summary, sourceRef = "Live View • Offline Text Analyzer")
+        val sourceLabel = if (visualTagsText.isNotBlank()) {
+            "Live View • OCR + ML Kit Labels (Offline)"
+        } else {
+            "Live View • Offline Text Analyzer"
+        }
+        return AiReply(text = summary, sourceRef = sourceLabel)
     }
 
     override suspend fun inspectCameraScene(

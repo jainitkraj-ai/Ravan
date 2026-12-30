@@ -387,6 +387,18 @@ class RavanViewModel(
         }
     }
 
+    private fun isScreenContextQuery(text: String): Boolean {
+        val lower = text.lowercase()
+        val keywords = listOf(
+            "screen", "read this", "explain this", "what is this", "what's this",
+            "on my screen", "error", "form", "translate", "summary", "summarize",
+            "image", "photo", "picture", "pic", "object", "scene", "tasveer", "dekh",
+            "kya hai", "kya dikh", "is par", "is screen", "yeh kya", "ye kya",
+            "iska matlab", "samjhao", "padh", "batao kya"
+        )
+        return keywords.any { lower.contains(it) }
+    }
+
     fun lockApp() {
         if (settings.value.fingerprintLockEnabled) {
             _isAppLocked.value = true
@@ -1376,10 +1388,20 @@ class RavanViewModel(
                         } else {
                             AnswerContinuationHelper.STANDARD_MAX_TOKENS
                         }
+                        val liveShare = com.example.screen.ScreenShareStateHolder.state.value
+                        val liveScreenContext = if (liveShare.isSharing) {
+                            liveShare.combinedScreenContext(maxOcrChars = if (isLowRam) 700 else 1_500)
+                        } else ""
+                        val hasVisualLabels = liveShare.isSharing && liveShare.lastImageLabels.isNotEmpty()
                         val nativeModelReply = if (llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value) {
                             val contextPacket = buildString {
                                 val arjunPacket = ArjunLinkConnector.formatUntrustedContextPacket(arjunContextHits)
                                 if (arjunPacket.isNotBlank()) appendLine(arjunPacket).appendLine()
+                                if (liveScreenContext.isNotBlank()) {
+                                    appendLine("[Live Shared Screen — OCR + ML Kit Labels]")
+                                    appendLine(liveScreenContext)
+                                    appendLine()
+                                }
                                 projectSnapshot?.let { p ->
                                     appendLine("[Active Project: ${p.name}]")
                                     if (p.goal.isNotBlank()) appendLine("Goal: ${p.goal}")
@@ -1398,17 +1420,38 @@ class RavanViewModel(
                         if (!nativeModelReply.isNullOrBlank()) {
                             AiReply(
                                 text = nativeModelReply,
-                                sourceRef = if (arjunContextHits.isNotEmpty()) {
-                                    "llama.cpp + ARJUN (${arjunContextHits.size} note${if (arjunContextHits.size == 1) "" else "s"})"
-                                } else {
-                                    "llama.cpp (Local GGUF)"
+                                sourceRef = buildString {
+                                    append("llama.cpp")
+                                    if (liveScreenContext.isNotBlank()) {
+                                        append(if (hasVisualLabels) " + Live Screen (ML Kit)" else " + Live Screen")
+                                    }
+                                    if (arjunContextHits.isNotEmpty()) append(" + ARJUN (${arjunContextHits.size})")
                                 }
                             )
+                        } else if (liveScreenContext.isNotBlank() && isScreenContextQuery(trimmed)) {
+                            val screenReply = aiRepository.explainScreen(
+                                descriptionOrTitle = "Live Shared Screen",
+                                extractedText = liveScreenContext,
+                                question = trimmed.ifBlank { "Explain this screen clearly." },
+                                watchOnly = false,
+                                formAssistMode = false,
+                                language = settings.value.language
+                            )
+                            screenReply.copy(
+                                sourceRef = if (hasVisualLabels) "Live Screen + ML Kit + Chat" else "Live Screen + Chat"
+                            )
                         } else {
+                            val mergedMatches = if (liveScreenContext.isNotBlank()) {
+                                memoryMatches + MemoryMatch(
+                                    title = if (hasVisualLabels) "Live Screen (OCR + ML Kit)" else "Live Shared Screen",
+                                    content = liveScreenContext.take(600),
+                                    category = "screen"
+                                )
+                            } else memoryMatches
                             aiRepository.chatReply(
                                 prompt = promptForEngine,
                                 language = settings.value.language,
-                                memoryMatches = memoryMatches,
+                                memoryMatches = mergedMatches,
                                 customAnswerMatch = customMatch,
                                 activeProject = projectSnapshot,
                                 activeTaskCount = activeTaskCount,

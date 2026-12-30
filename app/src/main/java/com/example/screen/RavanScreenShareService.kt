@@ -25,6 +25,12 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Privacy-first Foreground Service for real MediaProjection live screen sharing.
@@ -42,6 +48,19 @@ class RavanScreenShareService : Service() {
     private var captureHandler: Handler? = null
     private var stopReceiverRegistered = false
     private var isStopping = false
+    private var lastFrameFingerprint: Long = Long.MIN_VALUE
+    private val ocrInFlight = AtomicBoolean(false)
+    private var ocrScope: CoroutineScope? = null
+
+    private val autoCaptureRunnable = object : Runnable {
+        override fun run() {
+            if (isStopping || mediaProjection == null) return
+            if (ScreenShareStateHolder.state.value.autoCaptureEnabled) {
+                captureSnapshotInternal(forceOcr = false)
+            }
+            captureHandler?.postDelayed(this, AUTO_CAPTURE_INTERVAL_MS)
+        }
+    }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -150,8 +169,14 @@ class RavanScreenShareService : Service() {
             imageReader = reader
             virtualDisplay = display
 
+            lastFrameFingerprint = Long.MIN_VALUE
+            ocrScope?.cancel()
+            ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
             ScreenShareStateHolder.registerCaptureCallback { captureSnapshotNow() }
             ScreenShareStateHolder.markStarted(width, height)
+            // Kick off the automatic 2-second capture + offline OCR loop shortly after VirtualDisplay warms up.
+            captureHandler?.postDelayed(autoCaptureRunnable, INITIAL_CAPTURE_DELAY_MS)
         } catch (e: Exception) {
             stopSharingAndSelf("Screen share failed: ${e.localizedMessage ?: "unknown error"}")
         }
@@ -159,27 +184,87 @@ class RavanScreenShareService : Service() {
 
     private fun captureSnapshotNow() {
         val handler = captureHandler ?: return
-        handler.post {
-            try {
-                val image = imageReader?.acquireLatestImage() ?: return@post
-                try {
-                    val plane = image.planes[0]
-                    val buffer = plane.buffer
-                    val pixelStride = plane.pixelStride
-                    val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * image.width
-                    val paddedWidth = image.width + rowPadding / pixelStride
-                    val rawBmp = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
-                    rawBmp.copyPixelsFromBuffer(buffer)
-                    val cropped = Bitmap.createBitmap(rawBmp, 0, 0, image.width, image.height)
-                    if (cropped !== rawBmp) rawBmp.recycle()
-                    ScreenShareStateHolder.updateSnapshot(cropped)
-                } finally {
-                    image.close()
-                }
-            } catch (_: Exception) {
+        handler.post { captureSnapshotInternal(forceOcr = true) }
+    }
+
+    private fun captureSnapshotInternal(forceOcr: Boolean) {
+        if (isStopping) return
+        try {
+            val image = imageReader?.acquireLatestImage() ?: return
+            val cropped = try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * image.width
+                val paddedWidth = image.width + rowPadding / pixelStride
+                val rawBmp = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+                rawBmp.copyPixelsFromBuffer(buffer)
+                val out = Bitmap.createBitmap(rawBmp, 0, 0, image.width, image.height)
+                if (out !== rawBmp) rawBmp.recycle()
+                out
+            } finally {
+                image.close()
             }
+
+            val fingerprint = computeFrameFingerprint(cropped)
+            val changed = fingerprint != lastFrameFingerprint
+            lastFrameFingerprint = fingerprint
+
+            if (forceOcr || changed) {
+                ScreenShareStateHolder.updateSnapshot(cropped)
+                if (ocrInFlight.compareAndSet(false, true)) {
+                    ScreenShareStateHolder.setOcrRunning(true)
+                    val scope = ocrScope
+                    if (scope != null) {
+                        scope.launch {
+                            try {
+                                val ocrRes = OfflineScreenOcr.recognizeMaskedText(cropped)
+                                val labelRes = OfflineImageLabeler.labelImage(cropped)
+                                if (!isStopping) {
+                                    val prev = ScreenShareStateHolder.state.value
+                                    val maskedText = ocrRes.getOrElse { prev.lastOcrText }
+                                    val labels = labelRes.getOrElse { prev.lastImageLabels }
+                                    ScreenShareStateHolder.updateVisionResult(
+                                        maskedText = maskedText,
+                                        ocrError = ocrRes.exceptionOrNull()?.localizedMessage ?: ocrRes.exceptionOrNull()?.let { "OCR failed." },
+                                        labels = labels,
+                                        labelError = labelRes.exceptionOrNull()?.localizedMessage ?: labelRes.exceptionOrNull()?.let { "Image labeling failed." },
+                                        timestampMs = System.currentTimeMillis()
+                                    )
+                                }
+                            } finally {
+                                ocrInFlight.set(false)
+                            }
+                        }
+                    } else {
+                        ocrInFlight.set(false)
+                        ScreenShareStateHolder.setOcrRunning(false)
+                    }
+                }
+            } else {
+                // Frame is unchanged; recycle immediately so idle screens hold zero extra bitmap RAM.
+                cropped.recycle()
+            }
+        } catch (_: Exception) {
         }
+    }
+
+    /** Fast 8×8 pixel sample hash (zero allocations) to skip redundant OCR on static screens. */
+    private fun computeFrameFingerprint(bitmap: Bitmap): Long {
+        val stepX = (bitmap.width / 8).coerceAtLeast(1)
+        val stepY = (bitmap.height / 8).coerceAtLeast(1)
+        var hash = 1125899906842597L
+        var y = stepY / 2
+        while (y < bitmap.height) {
+            var x = stepX / 2
+            while (x < bitmap.width) {
+                hash = 31L * hash + bitmap.getPixel(x, y).toLong()
+                x += stepX
+            }
+            y += stepY
+        }
+        return hash
     }
 
     private fun registerScreenOffWatcher() {
@@ -196,7 +281,13 @@ class RavanScreenShareService : Service() {
     private fun stopSharingAndSelf(reason: String, callStopSelf: Boolean = true) {
         if (isStopping) return
         isStopping = true
+        captureHandler?.removeCallbacks(autoCaptureRunnable)
         ScreenShareStateHolder.registerCaptureCallback(null)
+        ocrScope?.cancel()
+        ocrScope = null
+        OfflineScreenOcr.close()
+        OfflineImageLabeler.close()
+        ocrInFlight.set(false)
         try {
             if (stopReceiverRegistered) {
                 unregisterReceiver(screenOffReceiver)
@@ -280,6 +371,8 @@ class RavanScreenShareService : Service() {
     companion object {
         private const val CHANNEL_ID = "ravan_screen_share_channel"
         private const val NOTIFICATION_ID = 4401
+        private const val INITIAL_CAPTURE_DELAY_MS = 650L
+        private const val AUTO_CAPTURE_INTERVAL_MS = 2_000L
         const val ACTION_START = "com.example.screen.ACTION_START"
         const val ACTION_STOP = "com.example.screen.ACTION_STOP"
         const val EXTRA_RESULT_CODE = "extra_result_code"

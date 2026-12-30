@@ -265,5 +265,37 @@ class SelfImproveAndContinueTest {
         exportsDir.deleteRecursively()
         assertFalse(exportsDir.exists())
     }
+
+    @Test
+    fun offlineScreenOcrMasksSensitiveText() {
+        val raw = "   Login screen\n\n  OTP: 482910\n  password=supersecret\n  Help text line   "
+        val cleaned = com.example.screen.OfflineScreenOcr.sanitizeExtractedText(raw)
+        assertTrue(cleaned.contains("Login screen"))
+        assertTrue(cleaned.contains("Help text line"))
+        assertFalse(cleaned.contains("482910"))
+        assertFalse(cleaned.contains("supersecret"))
+    }
+
+    @Test
+    fun offlineImageLabelerCombinesLabelsAndOcrText() {
+        val labels = listOf(
+            com.example.screen.ScreenImageLabel("Food", 91),
+            com.example.screen.ScreenImageLabel("Table", 78)
+        )
+        val combined = com.example.screen.OfflineImageLabeler.combineScreenContext(
+            maskedOcrText = "Order summary",
+            labels = labels
+        )
+        assertTrue(combined.contains("Food (91%)"))
+        assertTrue(combined.contains("Table (78%)"))
+        assertTrue(combined.contains("Order summary"))
+
+        val labelsOnly = com.example.screen.OfflineImageLabeler.combineScreenContext(
+            maskedOcrText = "   ",
+            labels = labels
+        )
+        assertTrue(labelsOnly.contains("Visual Objects / Scenes (ML Kit)"))
+        assertEquals("Food, Table", com.example.screen.OfflineImageLabeler.formatShortTags(labels, 2))
+    }
 }
 

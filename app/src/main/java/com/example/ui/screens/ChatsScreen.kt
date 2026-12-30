@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -81,9 +84,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Summarize
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
@@ -152,6 +157,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.ChatMode
 import com.example.core.RavanStatus
 import com.example.data.ChatThreadEntity
@@ -246,6 +252,17 @@ fun ChatsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val shareState by com.example.screen.ScreenShareStateHolder.state.collectAsStateWithLifecycle()
+    val chatScreenShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            com.example.screen.RavanScreenShareService.start(context, result.resultCode, data)
+        } else {
+            com.example.screen.ScreenShareStateHolder.markStopped("Screen share permission cancelled.")
+        }
+    }
     var inputValue by remember { mutableStateOf(TextFieldValue("")) }
     var attachedLabel by remember { mutableStateOf<String?>(null) }
     var attachedUri by remember { mutableStateOf<String?>(null) }
@@ -1043,6 +1060,11 @@ fun ChatsScreen(
             val isPlanMode = chatMode == ChatMode.PLAN
             val menuScrollState = rememberScrollState()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.ui.components.LiveScreenChatBar(
+                    shareState = shareState,
+                    onScanNow = { com.example.screen.ScreenShareStateHolder.requestSnapshotCapture() },
+                    onStopShare = { com.example.screen.RavanScreenShareService.stop(context) }
+                )
                 LiveMicBanner(
                     isListening = isListening,
                     isSpeaking = isSpeaking,
@@ -1334,6 +1356,26 @@ fun ChatsScreen(
                             }
                         }
 
+                        IconButton(
+                            onClick = {
+                                if (shareState.isSharing) {
+                                    com.example.screen.RavanScreenShareService.stop(context)
+                                } else {
+                                    onBeforeSystemPicker()
+                                    val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                    chatScreenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                                }
+                            },
+                            modifier = Modifier.testTag("chat_screen_share_button")
+                        ) {
+                            Icon(
+                                imageVector = if (shareState.isSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                                contentDescription = if (shareState.isSharing) "Stop live screen share" else "Share live screen in this chat",
+                                tint = if (shareState.isSharing) RavanCyan else RavanTextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
                         if (isSpeaking || isListening) {
                             IconButton(
                                 onClick = onStopAll,
@@ -1345,10 +1387,10 @@ fun ChatsScreen(
                             }
                         } else {
                             IconButton(
-                                onClick = { triggerMic(autoSend = false) },
+                                onClick = { triggerMic(autoSend = true) },
                                 modifier = Modifier.testTag("chat_mic_button")
                             ) {
-                                Icon(Icons.Rounded.Mic, contentDescription = "Use microphone in chat", tint = RavanTextPrimary)
+                                Icon(Icons.Rounded.Mic, contentDescription = "Auto-send voice in chat", tint = RavanCyan)
                             }
                         }
 

@@ -10,18 +10,24 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,10 +37,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Camera
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.StopScreenShare
@@ -54,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,18 +72,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.core.RavanStatus
 import com.example.data.ChatThreadEntity
 import com.example.data.ProjectEntity
 import com.example.data.SavedWorkflowEntity
+import com.example.screen.OfflineImageLabeler
 import com.example.screen.RavanScreenShareService
 import com.example.screen.ScreenShareStateHolder
 import com.example.ui.components.FirebaseRequiredNoticeBanner
@@ -129,6 +146,8 @@ fun LiveViewScreen(
     var workflowName by remember { mutableStateOf("") }
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
     var showTargetChatPicker by remember { mutableStateOf(false) }
+    var showFullscreenPreview by remember { mutableStateOf(false) }
+    var lastSyncedOcrTs by remember { mutableLongStateOf(0L) }
 
     val activeThread = remember(threads, activeThreadId) {
         activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
@@ -143,6 +162,24 @@ fun LiveViewScreen(
             delay(1000)
         }
         elapsedSeconds = 0L
+        if (!shareState.isSharing) showFullscreenPreview = false
+    }
+
+    // Automatically push each new offline OCR + ML Kit visual label scan (passwords/OTPs masked) into the analyzer box.
+    LaunchedEffect(
+        shareState.isSharing,
+        shareState.lastOcrTimestampMs,
+        shareState.lastOcrText,
+        shareState.lastImageLabels
+    ) {
+        val combined = shareState.combinedScreenContext()
+        if (shareState.isSharing &&
+            shareState.lastOcrTimestampMs > lastSyncedOcrTs &&
+            combined.isNotBlank()
+        ) {
+            lastSyncedOcrTs = shareState.lastOcrTimestampMs
+            onSetExtractedText(combined)
+        }
     }
 
     // Real MediaProjection screen capture approval flow (Master Rule D: asks each time!)
@@ -254,6 +291,73 @@ fun LiveViewScreen(
                         color = RavanTextSecondary
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = shareState.autoCaptureEnabled,
+                            onClick = { ScreenShareStateHolder.setAutoCaptureEnabled(!shareState.autoCaptureEnabled) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (shareState.autoCaptureEnabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(if (shareState.autoCaptureEnabled) "Auto 2s: ON" else "Auto 2s: Paused") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RavanBlue.copy(alpha = 0.25f),
+                                selectedLabelColor = RavanCyan,
+                                selectedLeadingIconColor = RavanCyan
+                            ),
+                            modifier = Modifier.testTag("live_view_auto_toggle")
+                        )
+                        if (shareState.isSharing) {
+                            Text(
+                                text = when {
+                                    shareState.isOcrRunning -> "Scanning…"
+                                    shareState.lastOcrError != null && shareState.lastImageLabels.isEmpty() -> "Scan unavailable"
+                                    shareState.lastOcrTimestampMs > 0L -> buildString {
+                                        append("Synced (${shareState.lastOcrText.length} chars")
+                                        if (shareState.lastImageLabels.isNotEmpty()) {
+                                            append(", ${shareState.lastImageLabels.size} tags")
+                                        }
+                                        append(")")
+                                    }
+                                    else -> "Waiting for frame…"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    shareState.lastOcrError != null && shareState.lastImageLabels.isEmpty() -> RavanRed
+                                    shareState.isOcrRunning -> RavanCyan
+                                    else -> RavanGreen
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (shareState.isSharing && shareState.lastImageLabels.isNotEmpty()) {
+                        Surface(
+                            color = RavanBlueSoft.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, RavanBorderGlow.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("live_view_mlkit_labels")
+                        ) {
+                            Text(
+                                text = "ML Kit Visual: ${OfflineImageLabeler.formatLabelsForDisplay(shareState.lastImageLabels)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RavanCyan,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!shareState.isSharing) {
                             Button(
@@ -281,7 +385,7 @@ fun LiveViewScreen(
                             ) {
                                 Icon(Icons.Rounded.Camera, null, modifier = Modifier.size(16.dp), tint = RavanCyan)
                                 Spacer(modifier = Modifier.size(6.dp))
-                                Text("Snapshot", color = RavanCyan)
+                                Text("Scan Now", color = RavanCyan)
                             }
                             Button(
                                 onClick = { RavanScreenShareService.stop(context) },
@@ -297,16 +401,122 @@ fun LiveViewScreen(
                     }
 
                     shareState.latestBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Latest live screen snapshot",
-                            contentScale = ContentScale.Fit,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp)
+                                .height(250.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.Black)
-                        )
+                                .clickable { showFullscreenPreview = true }
+                                .testTag("live_view_expand_preview")
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Live screen preview — tap to expand fullscreen",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Fullscreen,
+                                        contentDescription = "Expand fullscreen",
+                                        tint = RavanCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Tap to expand",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showFullscreenPreview) {
+                val bmp = shareState.latestBitmap
+                if (bmp != null) {
+                    var zoomScale by remember { mutableFloatStateOf(1f) }
+                    var panOffset by remember { mutableStateOf(Offset.Zero) }
+                    Dialog(
+                        onDismissRequest = { showFullscreenPreview = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Fullscreen live screen share",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                            zoomScale = nextScale
+                                            panOffset = if (nextScale > 1f) {
+                                                panOffset + pan
+                                            } else {
+                                                Offset.Zero
+                                            }
+                                        }
+                                    }
+                                    .graphicsLayer(
+                                        scaleX = zoomScale,
+                                        scaleY = zoomScale,
+                                        translationX = panOffset.x,
+                                        translationY = panOffset.y
+                                    )
+                            )
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(14.dp)
+                            ) {
+                                Text(
+                                    text = if (shareState.autoCaptureEnabled) "Live Auto 2s • Pinch to zoom" else "Paused • Pinch to zoom",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RavanCyan,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showFullscreenPreview = false },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .testTag("live_view_fullscreen_close")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close fullscreen preview",
+                                    tint = Color.White
+                                )
+                            }
+                        }
                     }
                 }
             }

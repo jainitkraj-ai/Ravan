@@ -38,14 +38,23 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.RavanApplication
+import com.example.screen.ScreenShareStateHolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 object OverlayStateHolder {
@@ -92,7 +101,11 @@ class RavanOverlayService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
 
     private var statusTextView: TextView? = null
+    private var liveScreenStatusView: TextView? = null
+    private var chatScrollView: ScrollView? = null
+    private var chatContainer: LinearLayout? = null
     private var inputEditText: EditText? = null
+    private var shareActionLabel: TextView? = null
     private var isExpanded = false
     private var isFocusableForKeyboard = false
 
@@ -101,11 +114,15 @@ class RavanOverlayService : Service() {
     private var panelHeightPx: Int = 0
     private var screenOffRegistered = false
     private var isStopping = false
+    private var overlayScope: CoroutineScope? = null
+    private val liveChatEntries = ArrayDeque<Pair<Boolean, String>>()
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var wakeLoopActive = false
     private var restartScheduled = false
     private var consecutiveFailures = 0
+    private var manualStop = false
+    private var wakeTriggered = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -117,8 +134,14 @@ class RavanOverlayService : Service() {
 
     private val restartWakeRunnable = Runnable {
         restartScheduled = false
-        if (wakeLoopActive && !isExpanded) {
+        if (wakeLoopActive && !isExpanded && !manualStop) {
             startSingleWakeListen()
+        }
+    }
+
+    private val autoCommandListenRunnable = Runnable {
+        if (isExpanded && !manualStop) {
+            startSingleCommandListen()
         }
     }
 
@@ -187,13 +210,14 @@ class RavanOverlayService : Service() {
                 startForegroundSafe()
                 registerScreenOffWatcher()
                 ensureOverlayViews()
+                startObservingLiveScreen()
                 OverlayStateHolder.setRunning(true, "Floating panel active for \"$wakePhrase\".")
 
+                manualStop = false
                 if (startExpanded) {
                     expandPanel("Standby • Say \"$wakePhrase\" when minimized")
                 } else {
-                    collapseToBubble()
-                    beginWakeLoop()
+                    collapseToBubble(resumeWake = true)
                 }
             }
             else -> {
@@ -440,23 +464,54 @@ class RavanOverlayService : Service() {
         statusTextView = statusPill
         column.addView(statusPill)
 
-        val privacyLine = TextView(this).apply {
-            text = "Locked vault stays protected until unlocked."
+        val liveScreenBadge = TextView(this).apply {
+            text = "○ Screen share off • tap Share to enable"
             setTextColor(Color.parseColor("#FF94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = roundedRect(
+                fillColor = Color.parseColor("#FF0B1C33"),
+                strokeColor = Color.parseColor("#3322DCFF"),
+                strokeWidthPx = dp(1),
+                radiusPx = dp(10).toFloat()
+            )
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) }
-        }
-        column.addView(privacyLine)
-
-        // Spacer so bottom actions stay anchored nicely as user resizes taller
-        column.addView(
-            View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
+            setOnClickListener {
+                if (ScreenShareStateHolder.state.value.isSharing) {
+                    ScreenShareStateHolder.requestSnapshotCapture()
+                    updateStatusLabel("Scanning live screen…")
+                } else {
+                    openMainApp(route = "live_view")
+                }
             }
-        )
+        }
+        liveScreenStatusView = liveScreenBadge
+        column.addView(liveScreenBadge)
+
+        // Scrollable in-panel Live Screen Chat (in-memory only; never exposes locked vault chats)
+        val chatList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        chatContainer = chatList
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ).apply { topMargin = dp(8) }
+            addView(chatList)
+        }
+        chatScrollView = scroll
+        column.addView(scroll)
+        renderLiveChatPlaceholder()
 
         // 4. Ask RAVAN input row
         val inputRow = LinearLayout(this).apply {
@@ -527,16 +582,26 @@ class RavanOverlayService : Service() {
             ).apply { topMargin = dp(8) }
         }
         actionsRow.addView(makeActionChip("🎙", "Mic", "#FF22DCFF") {
+            manualStop = false
             disablePanelKeyboardFocus()
             stopWakeLoop()
             startSingleCommandListen()
         })
-        actionsRow.addView(makeActionChip("▣", "Share", "#FF60CEFF") {
-            openMainApp(route = "live_view")
-        })
+        val shareChip = makeActionChip("▣", "Share", "#FF60CEFF") {
+            if (ScreenShareStateHolder.state.value.isSharing) {
+                ScreenShareStateHolder.requestSnapshotCapture()
+                updateStatusLabel("Scanning live screen…")
+            } else {
+                openMainApp(route = "live_view")
+            }
+        }
+        shareActionLabel = (shareChip as? LinearLayout)?.getChildAt(1) as? TextView
+        actionsRow.addView(shareChip)
         actionsRow.addView(makeActionChip("■", "Stop", "#FFF87171") {
+            manualStop = true
+            mainHandler.removeCallbacks(autoCommandListenRunnable)
             stopWakeLoop()
-            updateStatusLabel("Stopped")
+            updateStatusLabel("Stopped — tap Mic to resume")
         })
         actionsRow.addView(makeActionChip("⤢", "Full App", "#FFF8FAFC") {
             openMainApp(route = "home")
@@ -735,8 +800,9 @@ class RavanOverlayService : Service() {
         OverlayStateHolder.updateSize(widthFrac, heightDp)
     }
 
-    private fun expandPanel(status: String) {
+    private fun expandPanel(status: String, autoListen: Boolean = false) {
         mainHandler.post {
+            mainHandler.removeCallbacks(autoCommandListenRunnable)
             stopWakeLoop()
             removeViewSafe(bubbleView)
             val pv = panelView ?: return@post
@@ -749,12 +815,18 @@ class RavanOverlayService : Service() {
             }
             isExpanded = true
             updateStatusLabel(status)
+            if (autoListen && !manualStop) {
+                // Brief pause lets the wake recognizer release the mic hardware cleanly.
+                mainHandler.postDelayed(autoCommandListenRunnable, 240L)
+            }
         }
     }
 
-    private fun collapseToBubble() {
+    private fun collapseToBubble(resumeWake: Boolean = !manualStop) {
         mainHandler.post {
+            mainHandler.removeCallbacks(autoCommandListenRunnable)
             disablePanelKeyboardFocus()
+            destroyRecognizer()
             removeViewSafe(panelView)
             val bv = bubbleView ?: return@post
             val lp = bubbleParams ?: return@post
@@ -765,6 +837,13 @@ class RavanOverlayService : Service() {
                 }
             }
             isExpanded = false
+            if (resumeWake && !manualStop) {
+                mainHandler.postDelayed({
+                    if (!isExpanded && !manualStop && !isStopping) {
+                        beginWakeLoop()
+                    }
+                }, 350L)
+            }
         }
     }
 
@@ -795,12 +874,144 @@ class RavanOverlayService : Service() {
         }
     }
 
+    private fun startObservingLiveScreen() {
+        if (overlayScope != null) return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        overlayScope = scope
+        scope.launch {
+            ScreenShareStateHolder.state.collect { shareState ->
+                val shortTags = com.example.screen.OfflineImageLabeler.formatShortTags(
+                    shareState.lastImageLabels,
+                    maxTags = 3
+                )
+                val text = when {
+                    shareState.isSharing && shareState.isOcrRunning ->
+                        "● Live Screen active • scanning text + objects…"
+                    shareState.isSharing && shareState.lastOcrError != null && shortTags.isBlank() ->
+                        "● Live Screen active • scan unavailable"
+                    shareState.isSharing && (shareState.lastOcrText.isNotBlank() || shortTags.isNotBlank()) ->
+                        buildString {
+                            append("● Live Screen ready")
+                            if (shareState.lastOcrText.isNotBlank()) append(" • ${shareState.lastOcrText.length} chars")
+                            if (shortTags.isNotBlank()) append(" • $shortTags")
+                            append(" (tap to scan)")
+                        }
+                    shareState.isSharing ->
+                        "● Live Screen active • waiting for frame (tap to scan)"
+                    else ->
+                        "○ Screen share off • tap Share to enable live chat"
+                }
+                liveScreenStatusView?.text = text
+                liveScreenStatusView?.setTextColor(
+                    Color.parseColor(if (shareState.isSharing) "#FF22DCFF" else "#FF94A3B8")
+                )
+                shareActionLabel?.text = if (shareState.isSharing) "Scan" else "Share"
+            }
+        }
+    }
+
+    private fun renderLiveChatPlaceholder() {
+        val list = chatContainer ?: return
+        if (liveChatEntries.isNotEmpty()) return
+        list.removeAllViews()
+        list.addView(
+            TextView(this).apply {
+                text = "Start Live Screen Share to ask RAVAN about what's on your screen right here—without leaving your app."
+                setTextColor(Color.parseColor("#FF94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+        )
+    }
+
+    private fun appendLiveChatBubble(isUser: Boolean, message: String) {
+        mainHandler.post {
+            val list = chatContainer ?: return@post
+            if (liveChatEntries.isEmpty()) list.removeAllViews()
+            liveChatEntries.addLast(isUser to message)
+            while (liveChatEntries.size > 12) {
+                liveChatEntries.removeFirst()
+                if (list.childCount > 0) list.removeViewAt(0)
+            }
+            val bubble = TextView(this).apply {
+                text = if (isUser) "You: $message" else "RAVAN: $message"
+                setTextColor(Color.parseColor(if (isUser) "#FFE0F2FE" else "#FFF8FAFC"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = roundedRect(
+                    fillColor = Color.parseColor(if (isUser) "#FF1A3A64" else "#FF0E223A"),
+                    strokeColor = Color.parseColor(if (isUser) "#5538BDF8" else "#4422DCFF"),
+                    strokeWidthPx = dp(1),
+                    radiusPx = dp(12).toFloat()
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(5) }
+            }
+            list.addView(bubble)
+            chatScrollView?.post { chatScrollView?.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
     private fun sendQueryFromOverlay() {
         val query = inputEditText?.text?.toString()?.trim().orEmpty()
         if (query.isBlank()) return
         inputEditText?.setText("")
         disablePanelKeyboardFocus()
-        openMainApp(route = "chats", query = query)
+
+        val shareState = ScreenShareStateHolder.state.value
+        appendLiveChatBubble(isUser = true, message = query)
+        val screenContext = if (shareState.isSharing) shareState.combinedScreenContext() else ""
+        if (shareState.isSharing) {
+            updateStatusLabel("Analyzing live screen…")
+            if (screenContext.isBlank()) {
+                ScreenShareStateHolder.requestSnapshotCapture()
+            }
+        } else {
+            updateStatusLabel("Thinking…")
+        }
+        val scope = overlayScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+            overlayScope = it
+        }
+        scope.launch {
+            val aiRepo = (application as? RavanApplication)?.container?.aiRepository
+            if (aiRepo == null) {
+                updateStatusLabel("Engine unavailable")
+                return@launch
+            }
+            val reply = withContext(Dispatchers.Default) {
+                if (shareState.isSharing) {
+                    aiRepo.explainScreen(
+                        descriptionOrTitle = "Live Shared Screen",
+                        extractedText = screenContext,
+                        question = query,
+                        watchOnly = false,
+                        formAssistMode = false,
+                        language = com.example.core.RavanLanguage.AUTO
+                    )
+                } else {
+                    aiRepo.chatReply(
+                        prompt = query,
+                        language = com.example.core.RavanLanguage.AUTO,
+                        memoryMatches = emptyList(),
+                        customAnswerMatch = null,
+                        activeProject = null,
+                        activeTaskCount = 0
+                    )
+                }
+            }
+            appendLiveChatBubble(isUser = false, message = reply.text.take(650))
+            updateStatusLabel(
+                when {
+                    shareState.isSharing && screenContext.isNotBlank() ->
+                        if (shareState.lastImageLabels.isNotEmpty()) "Answered with OCR + ML Kit"
+                        else "Answered with live screen"
+                    shareState.isSharing -> "Waiting for screen frame — tap Scan"
+                    else -> "Ready • say \"$wakePhrase\" when minimized"
+                }
+            )
+        }
     }
 
     private fun openMainApp(route: String, query: String? = null) {
@@ -822,8 +1033,9 @@ class RavanOverlayService : Service() {
     // ---- On-device wake-phrase loop ("hey dude") ----
     private fun beginWakeLoop() {
         mainHandler.post {
-            if (wakeLoopActive || isExpanded) return@post
+            if (wakeLoopActive || isExpanded || manualStop || isStopping) return@post
             wakeLoopActive = true
+            wakeTriggered = false
             consecutiveFailures = 0
             startSingleWakeListen()
         }
@@ -837,20 +1049,21 @@ class RavanOverlayService : Service() {
     }
 
     private fun scheduleWakeRestart(delayMs: Long) {
-        if (!wakeLoopActive || isExpanded || restartScheduled) return
+        if (!wakeLoopActive || isExpanded || manualStop || restartScheduled) return
         restartScheduled = true
         mainHandler.postDelayed(restartWakeRunnable, delayMs)
     }
 
     private fun startSingleWakeListen() {
-        if (!wakeLoopActive || isExpanded) return
+        if (!wakeLoopActive || isExpanded || manualStop) return
         val useOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
         if (!useOnDevice && !SpeechRecognizer.isRecognitionAvailable(this)) {
             wakeLoopActive = false
-            updateStatusLabel("No offline speech pack")
+            updateStatusLabel("Download offline speech pack in Settings")
             return
         }
+        wakeTriggered = false
         destroyRecognizer()
         try {
             val recognizer = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -867,26 +1080,45 @@ class RavanOverlayService : Service() {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull().orEmpty().lowercase()
-                    if (text.contains(wakePhrase)) {
-                        expandPanel("Heard \"$wakePhrase\"!")
+                    if (wakeTriggered || manualStop) return
+                    val raw = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull().orEmpty()
+                    val lower = raw.lowercase()
+                    if (lower.contains("$wakePhrase stop") || lower == "ruk jao" || lower == "ruko") {
+                        wakeTriggered = true
+                        manualStop = true
+                        stopWakeLoop()
+                        updateStatusLabel("Stopped")
+                    } else if (lower.contains(wakePhrase)) {
+                        val trailing = raw.replace(Regex("(?i).*?${Regex.escape(wakePhrase)}[, :\\-]*"), "").trim()
+                        // Wait for onResults if user already started speaking a trailing query.
+                        if (trailing.isEmpty()) {
+                            wakeTriggered = true
+                            expandPanel("Heard \"$wakePhrase\" — listening…", autoListen = true)
+                        }
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (wakeTriggered || manualStop) return
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty()
                     val lower = text.lowercase()
                     consecutiveFailures = 0
-                    if (lower == "stop" || lower == "ruk jao" || lower.contains("$wakePhrase stop")) {
+                    if (lower == "stop" || lower == "ruk jao" || lower == "ruko" || lower.contains("$wakePhrase stop")) {
+                        manualStop = true
                         stopWakeLoop()
                         updateStatusLabel("Stopped")
                     } else if (lower.contains(wakePhrase)) {
-                        val trailing = text.replace(Regex("(?i)${Regex.escape(wakePhrase)}[, ]*"), "").trim()
-                        expandPanel("Heard \"$wakePhrase\"!")
+                        wakeTriggered = true
+                        val trailing = text.replace(Regex("(?i).*?${Regex.escape(wakePhrase)}[, :\\-]*"), "").trim()
                         if (trailing.isNotBlank()) {
+                            stopWakeLoop()
+                            expandPanel("Sending \"$trailing\"…", autoListen = false)
                             inputEditText?.setText(trailing)
+                            mainHandler.postDelayed({ sendQueryFromOverlay() }, 120L)
+                        } else {
+                            expandPanel("Heard \"$wakePhrase\" — listening…", autoListen = true)
                         }
                     } else {
                         scheduleWakeRestart(350L)
@@ -894,12 +1126,13 @@ class RavanOverlayService : Service() {
                 }
 
                 override fun onError(error: Int) {
+                    if (wakeTriggered || manualStop) return
                     if (error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                         error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
                     ) {
                         wakeLoopActive = false
-                        updateStatusLabel("Offline speech needed")
+                        updateStatusLabel("Install offline speech pack in Settings")
                         return
                     }
                     consecutiveFailures++
@@ -924,11 +1157,11 @@ class RavanOverlayService : Service() {
         val useOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
         if (!useOnDevice && !SpeechRecognizer.isRecognitionAvailable(this)) {
-            updateStatusLabel("Offline speech pack unavailable")
+            updateStatusLabel("Download offline speech pack in Settings")
             return
         }
         destroyRecognizer()
-        updateStatusLabel("Listening…")
+        updateStatusLabel("Listening… speak now")
         try {
             val recognizer = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
@@ -936,11 +1169,15 @@ class RavanOverlayService : Service() {
                 SpeechRecognizer.createSpeechRecognizer(this)
             }
             recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    updateStatusLabel("Listening… speak now")
+                }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() {
+                    updateStatusLabel("Sending…")
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onPartialResults(partialResults: Bundle?) {
                     val best = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -950,18 +1187,33 @@ class RavanOverlayService : Service() {
                 override fun onResults(results: Bundle?) {
                     val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty().trim()
-                    if (best.lowercase() == "stop" || best.lowercase() == "ruk jao") {
-                        updateStatusLabel("Stopped")
-                    } else if (best.isNotBlank()) {
-                        inputEditText?.setText(best)
-                        updateStatusLabel("Captured — tap ➤ to send")
-                    } else {
-                        updateStatusLabel("Didn't catch that")
-                    }
+                    val lower = best.lowercase()
                     destroyRecognizer()
+                    when {
+                        lower == "stop" || lower == "ruk jao" || lower == "ruko" -> {
+                            manualStop = true
+                            updateStatusLabel("Stopped — tap Mic to resume")
+                        }
+                        lower.contains("share my screen") || lower == "share screen" -> {
+                            openMainApp(route = "live_view")
+                        }
+                        best.isNotBlank() -> {
+                            inputEditText?.setText(best)
+                            updateStatusLabel("Sending…")
+                            sendQueryFromOverlay()
+                        }
+                        else -> {
+                            updateStatusLabel("Didn't catch that — tap Mic or minimize")
+                        }
+                    }
                 }
                 override fun onError(error: Int) {
-                    updateStatusLabel("Tap Mic again or type")
+                    val msg = if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                        "Install offline speech pack in Settings"
+                    } else {
+                        "Tap Mic again or type"
+                    }
+                    updateStatusLabel(msg)
                     destroyRecognizer()
                 }
             })
@@ -974,7 +1226,7 @@ class RavanOverlayService : Service() {
             speechRecognizer = recognizer
             recognizer.startListening(intent)
         } catch (_: Exception) {
-            updateStatusLabel("Mic busy")
+            updateStatusLabel("Mic busy — tap Mic again")
         }
     }
 
@@ -1001,12 +1253,19 @@ class RavanOverlayService : Service() {
     private fun stopAllAndSelf(reason: String, callStopSelf: Boolean = true) {
         if (isStopping) return
         isStopping = true
+        overlayScope?.cancel()
+        overlayScope = null
+        liveChatEntries.clear()
         stopWakeLoop()
         disablePanelKeyboardFocus()
         removeViewSafe(panelView)
         removeViewSafe(bubbleView)
         panelView = null
         bubbleView = null
+        liveScreenStatusView = null
+        chatScrollView = null
+        chatContainer = null
+        shareActionLabel = null
         if (screenOffRegistered) {
             try {
                 unregisterReceiver(screenOffReceiver)

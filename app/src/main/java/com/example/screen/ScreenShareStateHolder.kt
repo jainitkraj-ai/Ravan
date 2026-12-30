@@ -11,10 +11,21 @@ data class LiveShareState(
     val lastCapturedWidth: Int = 0,
     val lastCapturedHeight: Int = 0,
     val snapshotsCaptured: Int = 0,
+    val autoCaptureEnabled: Boolean = true,
+    val isOcrRunning: Boolean = false,
+    val lastOcrText: String = "",
+    val lastOcrTimestampMs: Long = 0L,
+    val lastOcrError: String? = null,
+    val lastImageLabels: List<ScreenImageLabel> = emptyList(),
+    val lastImageLabelError: String? = null,
     val lastStopReason: String? = null,
     val latestBitmap: Bitmap? = null,
     val statusText: String = "Idle — Android asks for capture approval each time."
-)
+) {
+    fun combinedScreenContext(maxOcrChars: Int = 4_000): String {
+        return OfflineImageLabeler.combineScreenContext(lastOcrText, lastImageLabels, maxOcrChars)
+    }
+}
 
 /**
  * In-memory only state holder for active MediaProjection screen sharing.
@@ -25,38 +36,106 @@ object ScreenShareStateHolder {
     val state: StateFlow<LiveShareState> = _state.asStateFlow()
 
     fun markStarted(width: Int, height: Int) {
+        val keepAuto = _state.value.autoCaptureEnabled
         _state.value = LiveShareState(
             isSharing = true,
             startedAtMs = System.currentTimeMillis(),
             lastCapturedWidth = width,
             lastCapturedHeight = height,
             snapshotsCaptured = 0,
-            lastStopReason = null,
-            latestBitmap = null,
-            statusText = "Sharing live screen (${width}×${height}) • In-memory only"
+            autoCaptureEnabled = keepAuto,
+            statusText = if (keepAuto) {
+                "Auto-sharing (${width}×${height}) every 2s • OCR + ML Kit labels"
+            } else {
+                "Sharing live screen (${width}×${height}) • Paused (tap Snapshot)"
+            }
+        )
+    }
+
+    fun setAutoCaptureEnabled(enabled: Boolean) {
+        val current = _state.value
+        _state.value = current.copy(
+            autoCaptureEnabled = enabled,
+            statusText = if (current.isSharing) {
+                if (enabled) {
+                    "Auto-sharing (${current.lastCapturedWidth}×${current.lastCapturedHeight}) every 2s • OCR + ML Kit"
+                } else {
+                    "Auto-capture paused • Tap Snapshot anytime"
+                }
+            } else {
+                current.statusText
+            }
         )
     }
 
     fun updateSnapshot(bitmap: Bitmap) {
         val current = _state.value
+        val nextCount = current.snapshotsCaptured + 1
         _state.value = current.copy(
             lastCapturedWidth = bitmap.width,
             lastCapturedHeight = bitmap.height,
-            snapshotsCaptured = current.snapshotsCaptured + 1,
+            snapshotsCaptured = nextCount,
             latestBitmap = bitmap,
-            statusText = "Snapshot #${current.snapshotsCaptured + 1} captured (${bitmap.width}×${bitmap.height})"
+            statusText = if (current.autoCaptureEnabled) {
+                "Live frame #$nextCount (${bitmap.width}×${bitmap.height}) • Auto 2s"
+            } else {
+                "Snapshot #$nextCount captured (${bitmap.width}×${bitmap.height})"
+            }
+        )
+    }
+
+    fun setOcrRunning(running: Boolean) {
+        val current = _state.value
+        if (current.isSharing) {
+            _state.value = current.copy(isOcrRunning = running)
+        }
+    }
+
+    fun updateOcrResult(maskedText: String, timestampMs: Long) {
+        val current = _state.value
+        if (!current.isSharing) return
+        _state.value = current.copy(
+            isOcrRunning = false,
+            lastOcrText = maskedText,
+            lastOcrTimestampMs = timestampMs,
+            lastOcrError = null
+        )
+    }
+
+    fun updateVisionResult(
+        maskedText: String,
+        ocrError: String?,
+        labels: List<ScreenImageLabel>,
+        labelError: String?,
+        timestampMs: Long
+    ) {
+        val current = _state.value
+        if (!current.isSharing) return
+        _state.value = current.copy(
+            isOcrRunning = false,
+            lastOcrText = maskedText,
+            lastOcrTimestampMs = timestampMs,
+            lastOcrError = ocrError,
+            lastImageLabels = labels,
+            lastImageLabelError = labelError
+        )
+    }
+
+    fun updateOcrError(message: String) {
+        val current = _state.value
+        if (!current.isSharing) return
+        _state.value = current.copy(
+            isOcrRunning = false,
+            lastOcrError = message
         )
     }
 
     fun markStopped(reason: String) {
+        val keepAuto = _state.value.autoCaptureEnabled
         _state.value = LiveShareState(
             isSharing = false,
-            startedAtMs = 0L,
-            lastCapturedWidth = 0,
-            lastCapturedHeight = 0,
-            snapshotsCaptured = 0,
+            autoCaptureEnabled = keepAuto,
             lastStopReason = reason,
-            latestBitmap = null,
             statusText = reason
         )
     }
