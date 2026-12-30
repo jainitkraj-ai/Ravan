@@ -3417,7 +3417,7 @@ class RavanViewModel(
         val backupDir = java.io.File(app.filesDir, "arjun_backup")
         ArjunBackupManager.createVerifiedBackup(sourceDir, backupDir).map { dir ->
             val count = dir.listFiles()?.count { it.name == "arjun.key" || it.name.endsWith(".db") } ?: 0
-            "Verified ARJUN backup saved ($count file(s) with SHA-256 manifest)."
+            "Local ARJUN recovery copy saved ($count file(s) with SHA-256 manifest). Tied to this phone only."
         }
     }
 
@@ -3434,6 +3434,7 @@ class RavanViewModel(
             ProjectFolderManager.deleteAllProjectFolders(app)
             ArjunKeyManager.deleteAll(app)
             java.io.File(app.filesDir, ArjunLinkConnector.EXPORTS_DIR_NAME).deleteRecursively()
+            java.io.File(app.filesDir, "arjun_backup").deleteRecursively()
         }
         synchronized(arjunHitIdsByMessage) { arjunHitIdsByMessage.clear() }
         _replyVotes.value = emptyMap()

@@ -211,7 +211,7 @@ fun ToolsScreen(
                         Text("Encrypted Backup & Restore", style = MaterialTheme.typography.titleMedium, color = RavanTextPrimary)
                     }
                     Text(
-                        "Covers memory notes & custom answers only (separate passphrase). Use ARJUN Backup below for ARJUN memories.",
+                        "Covers memory notes & custom answers only (separate passphrase). Use ARJUN Local Recovery Copy below for ARJUN memories.",
                         style = MaterialTheme.typography.bodySmall,
                         color = RavanTextSecondary
                     )
@@ -297,12 +297,12 @@ fun ToolsScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "ARJUN Vault Backup",
+                                "ARJUN Local Recovery Copy",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = RavanTextPrimary
                             )
                             Text(
-                                "Backs up encrypted ARJUN key + scoped DBs with SHA-256 verification.",
+                                "App-local recovery copy tied to this phone's key (SHA-256 verified). Removed on uninstall or Clear All Data; cannot be moved to another phone.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RavanTextSecondary
                             )
@@ -328,7 +328,7 @@ fun ToolsScreen(
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("arjun_backup_button")
-                        ) { Text("Backup Vault", color = Color.White) }
+                        ) { Text("Save Copy", color = Color.White) }
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
