@@ -211,7 +211,7 @@ fun ToolsScreen(
                         Text("Encrypted Backup & Restore", style = MaterialTheme.typography.titleMedium, color = RavanTextPrimary)
                     }
                     Text(
-                        "Protected with your backup passphrase (separate from fingerprint lock).",
+                        "Covers memory notes & custom answers only (separate passphrase). Use ARJUN Backup below for ARJUN memories.",
                         style = MaterialTheme.typography.bodySmall,
                         color = RavanTextSecondary
                     )

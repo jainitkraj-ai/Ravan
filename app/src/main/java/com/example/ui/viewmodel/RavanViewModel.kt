@@ -447,19 +447,49 @@ class RavanViewModel(
     }
 
     /**
+     * Resolves stable, rename-proof ARJUN scope keys:
+     * profile is always "default"; project is "project-<id>" or "general" when a chat has no project.
+     * Runs a cheap one-time migration if a legacy mutable-name DB exists for this scope.
+     */
+    private fun resolveArjunScopeAndMigrate(activeProject: ProjectEntity?): Pair<String, String> {
+        val stableProfile = "default"
+        val stableProject = activeProject?.let { "project-${it.id}" } ?: "general"
+        val legacyProfile = settings.value.userName.ifBlank { "default" }
+        val legacyProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+
+        // Migrate current userName-scoped legacy DB (and "default" + project.name if project existed).
+        ArjunKeyManager.migrateLegacyScopeIfPresent(
+            context = app,
+            legacyProfile = legacyProfile,
+            legacyProject = legacyProject,
+            targetProfile = stableProfile,
+            targetProject = stableProject
+        )
+        if (legacyProfile != "default" && legacyProject != stableProject) {
+            ArjunKeyManager.migrateLegacyScopeIfPresent(
+                context = app,
+                legacyProfile = "default",
+                legacyProject = legacyProject,
+                targetProfile = stableProfile,
+                targetProject = stableProject
+            )
+        }
+        return stableProfile to stableProject
+    }
+
+    /**
      * Hydrates persisted thumbs-up/down feedback votes from ARJUN's encrypted DB
      * so vote highlights survive app restarts with zero extra RAM cache.
      */
     private fun loadReplyVotesForThread(threadId: Long) = viewModelScope.launch {
         val activeProject = threads.value.firstOrNull { it.id == threadId }?.projectId?.let { pid ->
             projects.value.firstOrNull { it.id == pid }
-        } ?: projects.value.firstOrNull()
-        val arjunProfile = settings.value.userName.ifBlank { "default" }
-        val arjunProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+        }
 
         val loadedVotes = withContext(Dispatchers.IO) {
             val msgs = repository.getMessagesForThreadOnce(threadId)
             if (msgs.isEmpty()) return@withContext emptyMap<Long, Int>()
+            val (arjunProfile, arjunProject) = resolveArjunScopeAndMigrate(activeProject)
             ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
                 memory.use { mem ->
                     val map = HashMap<Long, Int>()
@@ -1129,9 +1159,10 @@ class RavanViewModel(
                     val currentThreadProjectId = threads.value.firstOrNull { it.id == threadId }?.projectId
                     val activeProject = currentThreadProjectId?.let { pid ->
                         projects.value.firstOrNull { it.id == pid }
-                    } ?: projects.value.firstOrNull()
-                    val arjunProfile = settings.value.userName.ifBlank { "default" }
-                    val arjunProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+                    }
+                    val (arjunProfile, arjunProject) = withContext(Dispatchers.IO) {
+                        resolveArjunScopeAndMigrate(activeProject)
+                    }
 
                     // Direct user ARJUN slash commands routed through the ARJUN Link Connector.
                     // Strictly parsed from direct user input only — never from generated or retrieved text.
@@ -2468,12 +2499,11 @@ class RavanViewModel(
     fun voteMessage(message: DecryptedChatMessage, vote: Int) = viewModelScope.launch {
         val activeProject = threads.value.firstOrNull { it.id == message.threadId }?.projectId?.let { pid ->
             projects.value.firstOrNull { it.id == pid }
-        } ?: projects.value.firstOrNull()
-        val arjunProfile = settings.value.userName.ifBlank { "default" }
-        val arjunProject = activeProject?.name?.ifBlank { "general" } ?: "general"
+        }
         val noteIds = synchronized(arjunHitIdsByMessage) { arjunHitIdsByMessage[message.id].orEmpty() }
 
         val storedVote = withContext(Dispatchers.IO) {
+            val (arjunProfile, arjunProject) = resolveArjunScopeAndMigrate(activeProject)
             ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
                 memory.use { mem ->
                     val applied = mem.recordReplyFeedback("msg_${message.id}", noteIds, vote)
@@ -2591,8 +2621,7 @@ class RavanViewModel(
             threads.value.firstOrNull { it.id == tid }?.projectId
         }
         val targetProject = activeProjId?.let { pid -> projects.value.firstOrNull { it.id == pid } }
-        val arjunProfile = settings.value.userName.ifBlank { "default" }
-        val arjunProject = (targetProject ?: projects.value.firstOrNull())?.name?.ifBlank { "general" } ?: "general"
+        val (arjunProfile, arjunProject) = resolveArjunScopeAndMigrate(targetProject)
         ArjunKeyManager.openScoped(app, arjunProfile, arjunProject).mapCatching { memory ->
             memory.use {
                 if (query.isNotBlank()) it.context(query, budgetChars = 4_000)
@@ -3404,7 +3433,10 @@ class RavanViewModel(
         withContext(Dispatchers.IO) {
             ProjectFolderManager.deleteAllProjectFolders(app)
             ArjunKeyManager.deleteAll(app)
+            java.io.File(app.filesDir, ArjunLinkConnector.EXPORTS_DIR_NAME).deleteRecursively()
         }
+        synchronized(arjunHitIdsByMessage) { arjunHitIdsByMessage.clear() }
+        _replyVotes.value = emptyMap()
         _activeThreadId.value = null
         _activeGsdState.value = null
         _activeGsdPacket.value = null

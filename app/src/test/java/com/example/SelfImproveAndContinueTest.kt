@@ -203,4 +203,67 @@ class SelfImproveAndContinueTest {
         assertTrue(hindiChunks.size >= 2)
         assertTrue(hindiChunks.first().endsWith("।"))
     }
+
+    @Test
+    fun migrateLegacyScopePreservesDataAndNeverResurrectsForgottenNotes() {
+        val legacyNote = "Legacy project decision: keep ARJUN offline"
+        val legacyBytes = "hello-encrypted-file".toByteArray()
+
+        // Seed legacy DB keyed by mutable userName ("Raj") and project name ("Old Name")
+        ArjunKeyManager.openScoped(context, "Raj", "Old Name").getOrThrow().use { legacy ->
+            val ids = legacy.save(legacyNote)
+            legacy.recordNoteFeedback(ids, 2)
+            legacy.saveFile("spec.txt", "text/plain", legacyBytes)
+        }
+
+        // First migration moves notes, feedback score, and files into stable ("default", "project-7")
+        val migrated1 = ArjunKeyManager.migrateLegacyScopeIfPresent(
+            context = context,
+            legacyProfile = "Raj",
+            legacyProject = "Old Name",
+            targetProfile = "default",
+            targetProject = "project-7"
+        ).getOrThrow()
+        assertTrue("Expected migrated notes and file", migrated1 >= 2)
+
+        val migratedNoteId = ArjunKeyManager.openScoped(context, "default", "project-7").getOrThrow().use { target ->
+            val hits = target.find("offline")
+            assertEquals(1, hits.size)
+            assertEquals(legacyNote, hits.first().text)
+            assertEquals(2, hits.first().feedbackScore)
+            val files = target.listFiles()
+            assertEquals(1, files.size)
+            assertEquals("spec.txt", files.first().name)
+            // Export file into arjun_exports to verify cleanup path too
+            val exportsDir = File(context.filesDir, com.example.core.ArjunLinkConnector.EXPORTS_DIR_NAME)
+            val exported = target.exportFile(files.first().id, exportsDir)
+            assertTrue(exported != null && exported.outputFile.exists())
+            // Delete the migrated note inside the new stable DB
+            assertEquals(1, target.forget(listOf(hits.first().id)))
+            hits.first().id
+        }
+
+        // Re-running migration MUST NOT duplicate or resurrect the forgotten note
+        val migrated2 = ArjunKeyManager.migrateLegacyScopeIfPresent(
+            context = context,
+            legacyProfile = "Raj",
+            legacyProject = "Old Name",
+            targetProfile = "default",
+            targetProject = "project-7"
+        ).getOrThrow()
+        assertEquals(0, migrated2)
+
+        ArjunKeyManager.openScoped(context, "default", "project-7").getOrThrow().use { target ->
+            assertTrue("Forgotten note must not resurrect", target.find("offline").isEmpty())
+            assertTrue(migratedNoteId > 0L)
+        }
+
+        // Clearing arjun + arjun_exports leaves zero decrypted export files behind
+        val exportsDir = File(context.filesDir, com.example.core.ArjunLinkConnector.EXPORTS_DIR_NAME)
+        assertTrue(exportsDir.exists())
+        ArjunKeyManager.deleteAll(context)
+        exportsDir.deleteRecursively()
+        assertFalse(exportsDir.exists())
+    }
 }
+

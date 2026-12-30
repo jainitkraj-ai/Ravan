@@ -147,6 +147,18 @@ object ArjunKeyManager {
 
     fun rootDir(context: Context): File = File(context.filesDir, DIR_NAME).apply { mkdirs() }
 
+    fun scopedDbFile(
+        rootDir: File,
+        masterKey: ByteArray,
+        profile: String,
+        project: String
+    ): File {
+        val normProfile = profile.ifBlank { "default" }
+        val normProject = project.ifBlank { "general" }
+        val fileHash = ArjunMemory.computeDbFileHash(masterKey, normProfile, normProject)
+        return File(rootDir, "$fileHash.db")
+    }
+
     fun openScoped(
         context: Context,
         profile: String,
@@ -161,6 +173,91 @@ object ArjunKeyManager {
             project = project.ifBlank { "general" }
         )
     }
+
+    /**
+     * One-time, lossless, non-destructive migration from a legacy (profile, project) DB
+     * (derived from mutable userName / project.name) into a stable scope DB
+     * (e.g. "default" / "project-<id>" or "general").
+     *
+     * Records migrated opaque DB hashes in migrated_scopes.json (no plaintext names) so
+     * notes forgotten later are never resurrected from the untouched legacy DB.
+     */
+    fun migrateLegacyScopeIfPresent(
+        context: Context,
+        legacyProfile: String,
+        legacyProject: String,
+        targetProfile: String,
+        targetProject: String
+    ): Result<Int> = runCatching {
+        synchronized(keyLock) {
+            val dir = rootDir(context)
+            val normLegacyProfile = legacyProfile.ifBlank { "default" }
+            val normLegacyProject = legacyProject.ifBlank { "general" }
+            val normTargetProfile = targetProfile.ifBlank { "default" }
+            val normTargetProject = targetProject.ifBlank { "general" }
+            if (normLegacyProfile == normTargetProfile && normLegacyProject == normTargetProject) {
+                return@runCatching 0
+            }
+
+            val keyFile = File(dir, KEY_FILE_NAME)
+            if (!keyFile.exists()) return@runCatching 0
+            val masterKey = getOrCreateMasterKey(dir)
+
+            val legacyHash = ArjunMemory.computeDbFileHash(masterKey, normLegacyProfile, normLegacyProject)
+            val targetHash = ArjunMemory.computeDbFileHash(masterKey, normTargetProfile, normTargetProject)
+            val legacyFile = File(dir, "$legacyHash.db")
+            if (!legacyFile.exists() || legacyHash == targetHash) return@runCatching 0
+
+            val markerKey = "$legacyHash->$targetHash"
+            val markerFile = File(dir, MIGRATED_SCOPES_FILE)
+            val markers = runCatching {
+                if (markerFile.isFile) JSONObject(markerFile.readText(StandardCharsets.UTF_8)) else JSONObject()
+            }.getOrDefault(JSONObject())
+            if (markers.optBoolean(markerKey, false)) return@runCatching 0
+
+            var migratedCount = 0
+            ArjunMemory(dir, masterKey, normLegacyProfile, normLegacyProject).use { legacyMem ->
+                val legacyNotes = legacyMem.listAllNotesWithFeedback()
+                val legacyFiles = legacyMem.listFiles()
+                if (legacyNotes.isNotEmpty() || legacyFiles.isNotEmpty()) {
+                    ArjunMemory(dir, masterKey, normTargetProfile, normTargetProject).use { targetMem ->
+                        val existingTexts = targetMem.listAllNotesWithFeedback()
+                            .mapTo(HashSet()) { it.first }
+                        for ((text, score) in legacyNotes) {
+                            if (text.isBlank() || existingTexts.contains(text)) continue
+                            val newIds = targetMem.save(text)
+                            if (score != 0 && newIds.isNotEmpty()) {
+                                targetMem.recordNoteFeedback(newIds, score)
+                            }
+                            existingTexts.add(text)
+                            migratedCount += newIds.size
+                        }
+                        for (fileRec in legacyFiles) {
+                            val payload = legacyMem.readFileBytes(fileRec.id) ?: continue
+                            val saveRes = targetMem.saveFile(payload.first.name, payload.first.mimeType, payload.second)
+                            if (!saveRes.isDuplicate) migratedCount += 1
+                        }
+                    }
+                }
+            }
+
+            markers.put(markerKey, true)
+            val tmp = File(dir, "$MIGRATED_SCOPES_FILE.${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeText(markers.toString(), StandardCharsets.UTF_8)
+                if (!tmp.renameTo(markerFile)) {
+                    markerFile.writeText(markers.toString(), StandardCharsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            }
+            migratedCount
+        }
+    }
+
+    private const val MIGRATED_SCOPES_FILE = "migrated_scopes.json"
 
     fun getOrCreateMasterKey(dir: File): ByteArray = synchronized(keyLock) {
         dir.mkdirs()
@@ -249,7 +346,7 @@ class ArjunMemory(
         val scope = JSONArray().put(profile).put(project).toString().toByteArray(StandardCharsets.UTF_8)
         contentKeyBytes = deriveKey(masterKey, "content", scope)
         indexKeyBytes = deriveKey(masterKey, "index", scope)
-        val fileHash = ArjunKeyManager.bytesToHex(deriveKey(masterKey, "file", scope))
+        val fileHash = computeDbFileHash(masterKey, profile, project)
         dbFile = File(rootDir, "$fileHash.db")
 
         db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
@@ -651,6 +748,24 @@ class ArjunMemory(
         }
     }
 
+    internal fun listAllNotesWithFeedback(): List<Pair<String, Int>> {
+        val rows = mutableListOf<Triple<Long, ByteArray, Int>>()
+        db.rawQuery(
+            "SELECT n.id, n.body, COALESCE(fb.score, 0) " +
+                "FROM notes n LEFT JOIN note_feedback fb ON fb.note_id = n.id " +
+                "ORDER BY n.id ASC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val blob = cursor.getBlob(1) ?: continue
+                val score = cursor.getInt(2)
+                rows += Triple(id, blob, score)
+            }
+        }
+        return rows.map { (id, blob, score) -> decryptChunk(blob, id) to score }
+    }
+
     // --- Encrypted File Storage (SHA-256 integrity + duplicate check + chunked AES-256-GCM) ---
 
     fun saveFile(name: String, mimeType: String, bytes: ByteArray): ArjunSaveFileResult {
@@ -742,7 +857,7 @@ class ArjunMemory(
         return out
     }
 
-    fun exportFile(id: Long, exportDir: File): ArjunExportedFile? {
+    internal fun readFileBytes(id: Long): Pair<ArjunFileRecord, ByteArray>? {
         val record = readFileRecord(id) ?: return null
         val outStream = ByteArrayOutputStream(record.sizeBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         val chunks = mutableListOf<Pair<Int, ByteArray>>()
@@ -763,6 +878,11 @@ class ArjunMemory(
         if (!actualSha.equals(record.sha256Hex, ignoreCase = true) || bytes.size.toLong() != record.sizeBytes) {
             throw SecurityException("ARJUN file #$id failed SHA-256 integrity verification; export aborted.")
         }
+        return record to bytes
+    }
+
+    fun exportFile(id: Long, exportDir: File): ArjunExportedFile? {
+        val (record, bytes) = readFileBytes(id) ?: return null
 
         exportDir.mkdirs()
         val outFile = File(exportDir, sanitizeFileName(record.name))
@@ -1274,6 +1394,11 @@ class ArjunMemory(
             val base = rawName.substringAfterLast('/').substringAfterLast('\\')
             val cleaned = base.replace(Regex("[^A-Za-z0-9._\\- ]"), "_").trim('_', ' ', '.')
             return cleaned.take(96).ifBlank { "stored_file.bin" }
+        }
+
+        internal fun computeDbFileHash(masterKey: ByteArray, profile: String, project: String): String {
+            val scope = JSONArray().put(profile).put(project).toString().toByteArray(StandardCharsets.UTF_8)
+            return ArjunKeyManager.bytesToHex(deriveKey(masterKey, "file", scope))
         }
 
         private fun deriveKey(masterKey: ByteArray, label: String, scope: ByteArray): ByteArray {
