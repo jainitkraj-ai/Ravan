@@ -68,10 +68,15 @@ import com.example.ui.theme.RavanTextPrimary
 import com.example.ui.theme.RavanTextSecondary
 
 private fun hasStrongEnrolledBiometric(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val mgr = context.getSystemService(BiometricManager::class.java)
         mgr?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
             BiometricManager.BIOMETRIC_SUCCESS
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val mgr = context.getSystemService(BiometricManager::class.java)
+        @Suppress("DEPRECATION")
+        val result = mgr?.canAuthenticate()
+        result == BiometricManager.BIOMETRIC_SUCCESS
     } else {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
     }
