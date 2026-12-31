@@ -20,7 +20,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -734,10 +736,15 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
 
         Scaffold(
             containerColor = RavanBgDeep,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) }
-        ) { _ ->
+        ) { innerPadding ->
             if (isExpanded) {
-                Row(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
                     RavanSidebarContent(
                         currentDestination = currentDestination,
                         settings = settings,
@@ -776,6 +783,7 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
             } else {
                 ModalNavigationDrawer(
                     drawerState = drawerState,
+                    modifier = Modifier.padding(innerPadding),
                     scrimColor = Color.Black.copy(alpha = 0.65f),
                     drawerContent = {
                         ModalDrawerSheet(drawerContainerColor = Color.Transparent) {

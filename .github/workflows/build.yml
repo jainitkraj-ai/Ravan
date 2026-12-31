@@ -36,6 +36,9 @@ jobs:
               -keysize 2048 -validity 10000 -dname "CN=Android Debug"
           fi
 
+      - name: Setup llama.cpp
+        run: bash scripts/setup_llama_cpp.sh
+
       - name: Test and build
         run: bash gradlew :app:testDebugUnitTest :app:assembleDebug
 
