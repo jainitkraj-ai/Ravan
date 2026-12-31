@@ -301,6 +301,7 @@ class RavanViewModel(
     private var chatJob: Job? = null
     private var lockEvaluatedOnce = false
     private var suppressNextAutoLock = false
+    private var modelAutoLoadAttempted = false
 
     val isSpeaking: StateFlow<Boolean> = speechManager.isSpeaking
     val isListening: StateFlow<Boolean> = speechManager.isListening
@@ -320,6 +321,15 @@ class RavanViewModel(
                     _status.value = RavanStatus.OFF
                 } else if (s.wakeListeningEnabled && _status.value == RavanStatus.OFF) {
                     _status.value = RavanStatus.WAITING_FOR_PHRASE
+                }
+                if (!modelAutoLoadAttempted &&
+                    s.ggufModelUri.isNotBlank() &&
+                    llamaRuntime.isNativeRuntimeAvailable &&
+                    !llamaRuntime.isModelLoaded.value &&
+                    !llamaRuntime.isLowRamDevice()
+                ) {
+                    modelAutoLoadAttempted = true
+                    loadLinkedGgufModel()
                 }
             }
         }
@@ -1362,6 +1372,7 @@ class RavanViewModel(
                         } else {
                             AnswerContinuationHelper.STANDARD_MAX_TOKENS
                         }
+                        var llamaFailureReason: String? = null
                         val generated = if (llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value) {
                             val arjunPrefix = ArjunLinkConnector.formatUntrustedContextPacket(arjunContextHits)
                             val combinedPacket = if (arjunPrefix.isNotBlank()) {
@@ -1369,7 +1380,12 @@ class RavanViewModel(
                             } else {
                                 ragResult.contextPacket
                             }
-                            llamaRuntime.generate(combinedPacket, trimmed, maxTokens = maxGenTokens).getOrNull()
+                            val genRes = llamaRuntime.generate(combinedPacket, trimmed, maxTokens = maxGenTokens)
+                            llamaFailureReason = genRes.exceptionOrNull()?.localizedMessage
+                            if (llamaFailureReason != null) {
+                                notify("Local model fallback: $llamaFailureReason")
+                            }
+                            genRes.getOrNull()
                         } else null
                         if (!generated.isNullOrBlank()) {
                             AiReply(
@@ -1377,9 +1393,15 @@ class RavanViewModel(
                                 sourceRef = "llama.cpp + Offline RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${arjunContextHits.size} ARJUN • ${ragResult.latencyMs}ms)"
                             )
                         } else {
+                            val modelNote = when {
+                                llamaFailureReason != null -> " • model error"
+                                hasModel && !llamaRuntime.isNativeRuntimeAvailable -> " • no libllama_ravan.so"
+                                hasModel && !llamaRuntime.isModelLoaded.value -> " • model not loaded"
+                                else -> ""
+                            }
                             AiReply(
                                 text = LocalRagEngine.formatChatReply(ragResult, hasModel),
-                                sourceRef = "Offline Hybrid RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${ragResult.latencyMs}ms)"
+                                sourceRef = "Offline Hybrid RAG (${ragResult.hits.size} hit${if (ragResult.hits.size == 1) "" else "s"} • ${ragResult.latencyMs}ms$modelNote)"
                             )
                         }
                     } else {
@@ -1393,6 +1415,8 @@ class RavanViewModel(
                             liveShare.combinedScreenContext(maxOcrChars = if (isLowRam) 700 else 1_500)
                         } else ""
                         val hasVisualLabels = liveShare.isSharing && liveShare.lastImageLabels.isNotEmpty()
+                        val hasLinkedModel = settings.value.ggufModelUri.isNotBlank()
+                        var llamaFailureReason: String? = null
                         val nativeModelReply = if (llamaRuntime.isNativeRuntimeAvailable && llamaRuntime.isModelLoaded.value) {
                             val contextPacket = buildString {
                                 val arjunPacket = ArjunLinkConnector.formatUntrustedContextPacket(arjunContextHits)
@@ -1415,8 +1439,19 @@ class RavanViewModel(
                                     }
                                 }
                             }.trim()
-                            llamaRuntime.generate(contextPacket, promptForEngine, maxTokens = maxGenTokens).getOrNull()
+                            val genRes = llamaRuntime.generate(contextPacket, promptForEngine, maxTokens = maxGenTokens)
+                            llamaFailureReason = genRes.exceptionOrNull()?.localizedMessage
+                            if (llamaFailureReason != null) {
+                                notify("Local model fallback: $llamaFailureReason")
+                            }
+                            genRes.getOrNull()
                         } else null
+                        val fallbackModelNote = when {
+                            llamaFailureReason != null -> " • model error"
+                            hasLinkedModel && !llamaRuntime.isNativeRuntimeAvailable -> " • no libllama_ravan.so"
+                            hasLinkedModel && !llamaRuntime.isModelLoaded.value -> " • model not loaded"
+                            else -> ""
+                        }
                         if (!nativeModelReply.isNullOrBlank()) {
                             AiReply(
                                 text = nativeModelReply,
@@ -1438,7 +1473,7 @@ class RavanViewModel(
                                 language = settings.value.language
                             )
                             screenReply.copy(
-                                sourceRef = if (hasVisualLabels) "Live Screen + ML Kit + Chat" else "Live Screen + Chat"
+                                sourceRef = (if (hasVisualLabels) "Live Screen + ML Kit + Chat" else "Live Screen + Chat") + fallbackModelNote
                             )
                         } else {
                             val mergedMatches = if (liveScreenContext.isNotBlank()) {
@@ -1448,7 +1483,7 @@ class RavanViewModel(
                                     category = "screen"
                                 )
                             } else memoryMatches
-                            aiRepository.chatReply(
+                            val baseReply = aiRepository.chatReply(
                                 prompt = promptForEngine,
                                 language = settings.value.language,
                                 memoryMatches = mergedMatches,
@@ -1458,6 +1493,9 @@ class RavanViewModel(
                                 chatMode = currentMode,
                                 chatPlanNotes = chatPlanNotes
                             )
+                            if (fallbackModelNote.isNotEmpty()) {
+                                baseReply.copy(sourceRef = baseReply.sourceRef + fallbackModelNote)
+                            } else baseReply
                         }
                     }
 
@@ -2787,7 +2825,13 @@ class RavanViewModel(
                 tensorCount = header.tensorCount
             )
             refreshTelemetry()
-            notify("Linked ${header.modelName} (${header.fileSizeLabel} • ${header.fileTypeLabel}).")
+            modelAutoLoadAttempted = true
+            if (llamaRuntime.isNativeRuntimeAvailable) {
+                notify("Linked ${header.modelName} (${header.fileSizeLabel} • ${header.fileTypeLabel}). Loading into RAM…")
+                loadLinkedGgufModel()
+            } else {
+                notify("Linked ${header.modelName}, but this APK has no libllama_ravan.so engine. Rebuild via GitHub Actions or Android Studio with NDK + CMake to use it in chat.")
+            }
         } catch (e: Exception) {
             notify("Model import failed: ${e.localizedMessage ?: "unknown error"}")
         } finally {

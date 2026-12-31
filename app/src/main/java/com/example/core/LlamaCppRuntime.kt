@@ -85,14 +85,22 @@ class LlamaCppRuntime(
             } else {
                 nThreads.coerceIn(1, 8)
             }
-            val loaded = runCatching {
+            var usedMmap = true
+            var loaded = runCatching {
                 nativeLoadModel(fdPath, safeCtx, safeThreads, useMmap = true)
             }.getOrElse { false }
 
             if (!loaded) {
+                usedMmap = false
+                loaded = runCatching {
+                    nativeLoadModel(fdPath, safeCtx, safeThreads, useMmap = false)
+                }.getOrElse { false }
+            }
+
+            if (!loaded) {
                 runCatching { pfd.close() }
                 return@withContext Result.failure(
-                    IllegalStateException("llama.cpp failed to load the GGUF model. Try a smaller Q4 quantization or close background apps.")
+                    IllegalStateException("llama.cpp failed to load this GGUF model (mmap & standard read both failed). Try a smaller Q4 quantization or close background apps.")
                 )
             }
 
@@ -100,7 +108,8 @@ class LlamaCppRuntime(
             _isModelLoaded.value = true
             _loadedModelLabel.value = modelLabel
             val ramTag = if (lowRamMode) " • 1GB low-RAM cap" else ""
-            Result.success("Loaded $modelLabel into RAM (ctx=$safeCtx, threads=$safeThreads$ramTag).")
+            val readTag = if (!usedMmap) " • direct read" else ""
+            Result.success("Loaded $modelLabel into RAM (ctx=$safeCtx, threads=$safeThreads$ramTag$readTag).")
         }
     }
 

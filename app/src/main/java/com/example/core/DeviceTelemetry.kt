@@ -2,6 +2,7 @@ package com.example.core
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.Debug
 import android.os.Environment
 import android.os.StatFs
 import java.io.File
@@ -26,8 +27,18 @@ object DeviceTelemetry {
         val memInfo = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(memInfo)
 
+        val processMem = Debug.MemoryInfo()
+        val pssMb = runCatching {
+            Debug.getMemoryInfo(processMem)
+            processMem.totalPss.toLong() / 1024L
+        }.getOrDefault(0L)
+
         val runtime = Runtime.getRuntime()
-        val appUsedBytes = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
+        val javaAndNativeMb = (
+            (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L) +
+                Debug.getNativeHeapAllocatedSize().coerceAtLeast(0L)
+            ) / (1024L * 1024L)
+        val appUsedMb = (if (pssMb > 0L) pssMb else javaAndNativeMb).coerceAtLeast(1L)
 
         val dataDir: File = context.filesDir ?: Environment.getDataDirectory()
         val stat = StatFs(dataDir.path)
@@ -37,7 +48,7 @@ object DeviceTelemetry {
         return DeviceResourceSnapshot(
             totalRamMb = memInfo.totalMem / (1024L * 1024L),
             availableRamMb = memInfo.availMem / (1024L * 1024L),
-            appUsedRamMb = (appUsedBytes / (1024L * 1024L)).coerceAtLeast(1L),
+            appUsedRamMb = appUsedMb,
             freeStorageGb = freeGb,
             totalStorageGb = totalGb,
             isLowRamDevice = am?.isLowRamDevice ?: false

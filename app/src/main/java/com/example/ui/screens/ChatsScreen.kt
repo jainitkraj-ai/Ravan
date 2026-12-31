@@ -1252,38 +1252,22 @@ fun ChatsScreen(
 
                 Surface(
                     color = RavanSurface,
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(24.dp),
                     border = BorderStroke(
                         1.dp,
                         if (isPlanMode || showAttachMenu) RavanCyan.copy(alpha = 0.65f) else RavanBorderGlow.copy(alpha = 0.45f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
-                        IconButton(
-                            onClick = { showAttachMenu = !showAttachMenu },
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (showAttachMenu) RavanBlue.copy(alpha = 0.22f) else Color.Transparent)
-                                .testTag("chat_attach_button")
-                        ) {
-                            Icon(
-                                imageVector = if (showAttachMenu) Icons.Rounded.Close else Icons.Rounded.Add,
-                                contentDescription = if (showAttachMenu) "Close action menu" else "Add files, analyze, or tools",
-                                tint = if (showAttachMenu) RavanCyan else RavanTextPrimary
-                            )
-                        }
-
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (inputValue.text.isEmpty()) {
@@ -1322,92 +1306,114 @@ fun ChatsScreen(
                             )
                         }
 
-                        // Compact Think / Plan pill toggle (matches reference image)
-                        Surface(
-                            color = if (isPlanMode) RavanCyan.copy(alpha = 0.16f) else Color.Transparent,
-                            shape = CircleShape,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isPlanMode) RavanCyan.copy(alpha = 0.65f) else Color.Transparent
-                            ),
-                            onClick = {
-                                onSetChatMode(if (isPlanMode) ChatMode.DEFAULT else ChatMode.PLAN)
-                            },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("composer_think_toggle")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Psychology,
-                                    contentDescription = "Toggle Think / Plan mode",
-                                    tint = if (isPlanMode) RavanCyan else RavanTextMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Think",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isPlanMode) RavanCyan else RavanTextMuted
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = {
-                                if (shareState.isSharing) {
-                                    com.example.screen.RavanScreenShareService.stop(context)
-                                } else {
-                                    onBeforeSystemPicker()
-                                    val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                    chatScreenShareLauncher.launch(mgr.createScreenCaptureIntent())
-                                }
-                            },
-                            modifier = Modifier.testTag("chat_screen_share_button")
-                        ) {
-                            Icon(
-                                imageVector = if (shareState.isSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
-                                contentDescription = if (shareState.isSharing) "Stop live screen share" else "Share live screen in this chat",
-                                tint = if (shareState.isSharing) RavanCyan else RavanTextMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        if (isSpeaking || isListening) {
                             IconButton(
-                                onClick = onStopAll,
+                                onClick = { showAttachMenu = !showAttachMenu },
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(RavanRed.copy(alpha = 0.2f))
+                                    .background(if (showAttachMenu) RavanBlue.copy(alpha = 0.22f) else Color.Transparent)
+                                    .testTag("chat_attach_button")
                             ) {
-                                Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = RavanRed)
+                                Icon(
+                                    imageVector = if (showAttachMenu) Icons.Rounded.Close else Icons.Rounded.Add,
+                                    contentDescription = if (showAttachMenu) "Close action menu" else "Add files, analyze, or tools",
+                                    tint = if (showAttachMenu) RavanCyan else RavanTextPrimary
+                                )
                             }
-                        } else {
-                            IconButton(
-                                onClick = { triggerMic(autoSend = true) },
-                                modifier = Modifier.testTag("chat_mic_button")
-                            ) {
-                                Icon(Icons.Rounded.Mic, contentDescription = "Auto-send voice in chat", tint = RavanCyan)
-                            }
-                        }
 
-                        IconButton(
-                            onClick = { sendCurrent() },
-                            modifier = Modifier
-                                .padding(end = 2.dp)
-                                .clip(CircleShape)
-                                .background(if (isPlanMode) RavanCyan else RavanBlue)
-                                .testTag("chat_send_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isThinking) Icons.Rounded.Schedule else Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = if (isThinking) "Queue message" else "Send",
-                                tint = if (isPlanMode) RavanBgDeep else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            // Compact Think / Plan pill toggle
+                            Surface(
+                                color = if (isPlanMode) RavanCyan.copy(alpha = 0.16f) else Color.Transparent,
+                                shape = CircleShape,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isPlanMode) RavanCyan.copy(alpha = 0.65f) else Color.Transparent
+                                ),
+                                onClick = {
+                                    onSetChatMode(if (isPlanMode) ChatMode.DEFAULT else ChatMode.PLAN)
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("composer_think_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Psychology,
+                                        contentDescription = "Toggle Think / Plan mode",
+                                        tint = if (isPlanMode) RavanCyan else RavanTextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Think",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isPlanMode) RavanCyan else RavanTextMuted
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (shareState.isSharing) {
+                                        com.example.screen.RavanScreenShareService.stop(context)
+                                    } else {
+                                        onBeforeSystemPicker()
+                                        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        chatScreenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                                    }
+                                },
+                                modifier = Modifier.testTag("chat_screen_share_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (shareState.isSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                                    contentDescription = if (shareState.isSharing) "Stop live screen share" else "Share live screen in this chat",
+                                    tint = if (shareState.isSharing) RavanCyan else RavanTextMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            if (isSpeaking || isListening) {
+                                IconButton(
+                                    onClick = onStopAll,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(RavanRed.copy(alpha = 0.2f))
+                                ) {
+                                    Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = RavanRed)
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { triggerMic(autoSend = true) },
+                                    modifier = Modifier.testTag("chat_mic_button")
+                                ) {
+                                    Icon(Icons.Rounded.Mic, contentDescription = "Auto-send voice in chat", tint = RavanCyan)
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { sendCurrent() },
+                                modifier = Modifier
+                                    .padding(end = 2.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPlanMode) RavanCyan else RavanBlue)
+                                    .testTag("chat_send_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isThinking) Icons.Rounded.Schedule else Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = if (isThinking) "Queue message" else "Send",
+                                    tint = if (isPlanMode) RavanBgDeep else Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

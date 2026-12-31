@@ -228,15 +228,15 @@ fun LocalModelsScreen(
                         Text(
                             text = when {
                                 hasModel && nativeRuntimeAvailable && isModelLoaded -> "LOADED"
-                                hasModel && nativeRuntimeAvailable -> "READY"
-                                hasModel -> "LINKED"
+                                hasModel && nativeRuntimeAvailable -> "NOT LOADED"
+                                hasModel -> "LINKED • NO ENGINE"
                                 else -> "EMPTY"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                             color = when {
                                 hasModel && nativeRuntimeAvailable && isModelLoaded -> RavanGreen
-                                hasModel && nativeRuntimeAvailable -> RavanCyan
-                                hasModel -> RavanCyan
+                                hasModel && nativeRuntimeAvailable -> RavanAmber
+                                hasModel -> RavanAmber
                                 else -> RavanTextMuted
                             }
                         )
@@ -337,7 +337,7 @@ fun LocalModelsScreen(
 
                         if (!nativeRuntimeAvailable) {
                             Text(
-                                text = "ARM64 llama.cpp CMake & JNI bridge are wired in app/src/main/cpp/. Run bash scripts/setup_llama_cpp.sh and build in Android Studio with NDK & CMake to bundle libllama_ravan.so.",
+                                text = "Chat cannot run this .gguf yet because libllama_ravan.so is not bundled in this APK. Build via GitHub Actions (with Setup llama.cpp) or Android Studio with NDK & CMake to activate real model inference.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RavanAmber
                             )
@@ -347,6 +347,13 @@ fun LocalModelsScreen(
                                     text = runtimeName,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                     color = RavanGreen
+                                )
+                            }
+                            if (!isModelLoaded) {
+                                Text(
+                                    text = "Tap Load Model into RAM so Chat generates replies using this .gguf model instead of the built-in offline engine.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RavanAmber
                                 )
                             }
                             Button(
