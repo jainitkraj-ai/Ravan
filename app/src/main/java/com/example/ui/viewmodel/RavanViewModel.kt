@@ -2813,6 +2813,10 @@ class RavanViewModel(
                 notify(header.errorMessage ?: "Invalid .gguf file selected.")
                 return@launch
             }
+            withContext(Dispatchers.IO) {
+                llamaRuntime.unload()
+                llamaRuntime.deleteCachedModelCopy()
+            }
             repository.preferences.saveGgufModel(
                 uri = uri.toString(),
                 modelName = header.modelName,
@@ -2877,6 +2881,7 @@ class RavanViewModel(
 
     fun removeGgufModel() = viewModelScope.launch {
         llamaRuntime.unload()
+        withContext(Dispatchers.IO) { llamaRuntime.deleteCachedModelCopy() }
         repository.preferences.clearGgufModel()
         notify("Local .gguf model unlinked.")
     }
@@ -3515,9 +3520,11 @@ class RavanViewModel(
     }
 
     fun clearAllData() = viewModelScope.launch {
+        llamaRuntime.unload()
         repository.clearAllData()
         repository.preferences.clearPinnedThreads()
         withContext(Dispatchers.IO) {
+            llamaRuntime.deleteCachedModelCopy()
             ProjectFolderManager.deleteAllProjectFolders(app)
             ArjunKeyManager.deleteAll(app)
             java.io.File(app.filesDir, ArjunLinkConnector.EXPORTS_DIR_NAME).deleteRecursively()

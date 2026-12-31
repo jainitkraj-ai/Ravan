@@ -3,6 +3,7 @@ package com.example.core
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Real JNI bridge to libllama_ravan.so (compiled from app/src/main/cpp/llama_jni.cpp
@@ -71,46 +74,154 @@ class LlamaCppRuntime(
         }
         mutex.withLock {
             unloadInternal()
-            val pfd = runCatching {
-                context.contentResolver.openFileDescriptor(uri, "r")
-            }.getOrNull() ?: return@withContext Result.failure(
-                IllegalStateException("Could not open read descriptor for linked .gguf model.")
-            )
-
-            // Hold ParcelFileDescriptor open while llama.cpp mmaps /proc/self/fd/<fd>
-            val fdPath = "/proc/self/fd/${pfd.fd}"
             val safeCtx = safeContextWindow(nCtx, lowRamMode)
             val safeThreads = if (lowRamMode) {
                 nThreads.coerceIn(1, AnswerContinuationHelper.LOW_RAM_THREADS)
             } else {
                 nThreads.coerceIn(1, 8)
             }
-            var usedMmap = true
-            var loaded = runCatching {
-                nativeLoadModel(fdPath, safeCtx, safeThreads, useMmap = true)
-            }.getOrElse { false }
 
-            if (!loaded) {
-                usedMmap = false
-                loaded = runCatching {
-                    nativeLoadModel(fdPath, safeCtx, safeThreads, useMmap = false)
-                }.getOrElse { false }
+            // 1) Try reusing an existing app-private model copy first (fast + zero Android 16 SELinux/FUSE issues).
+            val cachedFile = existingCachedFileFor(uri)
+            if (cachedFile != null) {
+                val (ok, usedMmap) = tryNativeLoad(cachedFile.absolutePath, safeCtx, safeThreads)
+                if (ok) {
+                    _isModelLoaded.value = true
+                    _loadedModelLabel.value = modelLabel
+                    val ramTag = if (lowRamMode) " • 1GB low-RAM cap" else ""
+                    val readTag = if (!usedMmap) " • direct read" else ""
+                    return@withContext Result.success(
+                        "Loaded $modelLabel into RAM (ctx=$safeCtx, threads=$safeThreads$ramTag$readTag)."
+                    )
+                }
             }
 
-            if (!loaded) {
+            // 2) Try direct zero-copy ParcelFileDescriptor path (/proc/self/fd/<fd>).
+            var fdError = ""
+            val pfd = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")
+            }.getOrNull()
+            if (pfd != null) {
+                val fdPath = "/proc/self/fd/${pfd.fd}"
+                val (ok, usedMmap) = tryNativeLoad(fdPath, safeCtx, safeThreads)
+                if (ok) {
+                    activePfd = pfd
+                    _isModelLoaded.value = true
+                    _loadedModelLabel.value = modelLabel
+                    val ramTag = if (lowRamMode) " • 1GB low-RAM cap" else ""
+                    val readTag = if (!usedMmap) " • direct read" else ""
+                    return@withContext Result.success(
+                        "Loaded $modelLabel into RAM (ctx=$safeCtx, threads=$safeThreads$ramTag$readTag)."
+                    )
+                }
+                fdError = readLastNativeError()
                 runCatching { pfd.close() }
+            }
+
+            // 3) Fallback for Android 13–16 SAF/FUSE: stream-copy into app-private filesDir/models/ once so mmap works reliably.
+            val copiedResult = copyUriToPrivateCache(uri)
+            if (copiedResult.isFailure) {
+                val copyErr = copiedResult.exceptionOrNull()?.localizedMessage ?: "copy failed"
+                val detail = if (fdError.isNotBlank()) "$fdError; fallback copy failed: $copyErr" else copyErr
                 return@withContext Result.failure(
-                    IllegalStateException("llama.cpp failed to load this GGUF model (mmap & standard read both failed). Try a smaller Q4 quantization or close background apps.")
+                    IllegalStateException("Could not load GGUF model: $detail")
+                )
+            }
+            val privateFile = copiedResult.getOrThrow()
+            val (ok, usedMmap) = tryNativeLoad(privateFile.absolutePath, safeCtx, safeThreads)
+            if (!ok) {
+                val nativeErr = readLastNativeError()
+                    .ifBlank { "mmap & direct read both failed on private copy" }
+                return@withContext Result.failure(
+                    IllegalStateException("llama.cpp failed to load $modelLabel: $nativeErr")
                 )
             }
 
-            activePfd = pfd
             _isModelLoaded.value = true
             _loadedModelLabel.value = modelLabel
             val ramTag = if (lowRamMode) " • 1GB low-RAM cap" else ""
-            val readTag = if (!usedMmap) " • direct read" else ""
+            val readTag = if (!usedMmap) " • direct read" else " • private cache"
             Result.success("Loaded $modelLabel into RAM (ctx=$safeCtx, threads=$safeThreads$ramTag$readTag).")
         }
+    }
+
+    private fun tryNativeLoad(path: String, safeCtx: Int, safeThreads: Int): Pair<Boolean, Boolean> {
+        val mmapOk = runCatching {
+            nativeLoadModel(path, safeCtx, safeThreads, useMmap = true)
+        }.getOrElse { false }
+        if (mmapOk) return true to true
+        val directOk = runCatching {
+            nativeLoadModel(path, safeCtx, safeThreads, useMmap = false)
+        }.getOrElse { false }
+        return directOk to false
+    }
+
+    private fun readLastNativeError(): String {
+        return runCatching { nativeGetLastError() }.getOrDefault("").trim()
+    }
+
+    private fun modelsCacheDir(): File = File(context.filesDir, MODELS_DIR_NAME)
+
+    private fun cachedModelFile(): File = File(modelsCacheDir(), CACHED_MODEL_FILE_NAME)
+
+    private fun cachedMetaFile(): File = File(modelsCacheDir(), CACHED_META_FILE_NAME)
+
+    private fun existingCachedFileFor(uri: Uri): File? {
+        val file = cachedModelFile()
+        val meta = cachedMetaFile()
+        if (!file.isFile || file.length() <= 0L || !meta.isFile) return null
+        val savedUri = runCatching { meta.readText().trim() }.getOrDefault("")
+        return if (savedUri == uri.toString()) file else null
+    }
+
+    private fun copyUriToPrivateCache(uri: Uri): Result<File> = runCatching {
+        val dir = modelsCacheDir()
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Unable to create private models folder.")
+        }
+        val expectedBytes = runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
+        }.getOrDefault(0L).coerceAtLeast(0L)
+
+        val stat = StatFs(dir.path)
+        val freeBytes = stat.availableBlocksLong * stat.blockSizeLong
+        val requiredBytes = if (expectedBytes > 0L) expectedBytes + MIN_FREE_BUFFER_BYTES else FALLBACK_MIN_FREE_BYTES
+        if (freeBytes < requiredBytes) {
+            throw IllegalStateException("Not enough free storage to cache model copy privately.")
+        }
+
+        val tmpFile = File(dir, "$CACHED_MODEL_FILE_NAME.tmp")
+        val targetFile = cachedModelFile()
+        if (tmpFile.exists()) tmpFile.delete()
+
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Unable to open selected .gguf stream.")
+        input.use { src ->
+            FileOutputStream(tmpFile).use { dst ->
+                val buffer = ByteArray(128 * 1024)
+                while (true) {
+                    val read = src.read(buffer)
+                    if (read <= 0) break
+                    dst.write(buffer, 0, read)
+                }
+                dst.fd.sync()
+            }
+        }
+        if (tmpFile.length() <= 0L) {
+            tmpFile.delete()
+            throw IllegalStateException("Copied model file was empty.")
+        }
+        if (targetFile.exists()) targetFile.delete()
+        if (!tmpFile.renameTo(targetFile)) {
+            tmpFile.delete()
+            throw IllegalStateException("Could not finalize private model file.")
+        }
+        cachedMetaFile().writeText(uri.toString())
+        targetFile
+    }
+
+    fun deleteCachedModelCopy() {
+        runCatching { modelsCacheDir().deleteRecursively() }
     }
 
     override suspend fun generate(
@@ -218,6 +329,7 @@ class LlamaCppRuntime(
     }
 
     private external fun nativeGetBackendInfo(): String
+    private external fun nativeGetLastError(): String
     private external fun nativeLoadModel(
         modelPath: String,
         nCtx: Int,
@@ -228,6 +340,12 @@ class LlamaCppRuntime(
     private external fun nativeUnloadModel()
 
     companion object {
+        private const val MODELS_DIR_NAME = "models"
+        private const val CACHED_MODEL_FILE_NAME = "ravan_active.gguf"
+        private const val CACHED_META_FILE_NAME = "ravan_active.gguf.meta"
+        private const val MIN_FREE_BUFFER_BYTES = 256L * 1024L * 1024L
+        private const val FALLBACK_MIN_FREE_BYTES = 512L * 1024L * 1024L
+
         val nativeLibraryLoaded: Boolean = runCatching {
             System.loadLibrary("llama_ravan")
             true

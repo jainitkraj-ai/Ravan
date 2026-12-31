@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -17,13 +18,47 @@ constexpr const char* kLogTag = "RavanLlamaJNI";
 constexpr int32_t kBatchSize = 256;
 
 std::mutex g_mutex;
+std::mutex g_log_mutex;
 std::atomic<bool> g_backend_initialized{false};
+std::string g_last_error;
 llama_model* g_model = nullptr;
 llama_context* g_ctx = nullptr;
 int32_t g_n_ctx = 2048;
 
+void set_last_error(const std::string& msg) {
+    std::lock_guard<std::mutex> log_lock(g_log_mutex);
+    if (!msg.empty()) {
+        g_last_error = msg;
+        if (g_last_error.size() > 360) {
+            g_last_error.resize(360);
+        }
+    }
+}
+
+void clear_last_error() {
+    std::lock_guard<std::mutex> log_lock(g_log_mutex);
+    g_last_error.clear();
+}
+
+void ravan_llama_log_callback(enum ggml_log_level level, const char* text, void* /*user_data*/) {
+    if (text == nullptr) return;
+    int prio = ANDROID_LOG_INFO;
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        prio = ANDROID_LOG_ERROR;
+        std::string msg(text);
+        while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+        if (!msg.empty()) set_last_error(msg);
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        prio = ANDROID_LOG_WARN;
+    } else if (level == GGML_LOG_LEVEL_DEBUG) {
+        prio = ANDROID_LOG_DEBUG;
+    }
+    __android_log_print(prio, kLogTag, "%s", text);
+}
+
 void ensure_backend_locked() {
     if (!g_backend_initialized.load(std::memory_order_acquire)) {
+        llama_log_set(ravan_llama_log_callback, nullptr);
         llama_backend_init();
         g_backend_initialized.store(true, std::memory_order_release);
         __android_log_print(ANDROID_LOG_INFO, kLogTag, "llama.cpp backend initialized");
@@ -107,6 +142,12 @@ Java_com_example_core_LlamaCppRuntime_nativeGetBackendInfo(JNIEnv* env, jobject 
     return to_jstring_utf8(env, info);
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_example_core_LlamaCppRuntime_nativeGetLastError(JNIEnv* env, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> log_lock(g_log_mutex);
+    return to_jstring_utf8(env, g_last_error);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
     JNIEnv* env,
@@ -118,10 +159,12 @@ Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     ensure_backend_locked();
+    clear_last_error();
     unload_locked();
 
     const std::string path = from_jstring_utf8(env, model_path);
     if (path.empty()) {
+        set_last_error("Model path is empty");
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Model path is empty");
         return JNI_FALSE;
     }
@@ -129,9 +172,21 @@ Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
     llama_model_params mparams = llama_model_default_params();
     mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
 
+    errno = 0;
     g_model = llama_model_load_from_file(path.c_str(), mparams);
     if (g_model == nullptr) {
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Failed to load GGUF model from %s", path.c_str());
+        const int err = errno;
+        std::string current_err;
+        {
+            std::lock_guard<std::mutex> log_lock(g_log_mutex);
+            current_err = g_last_error;
+        }
+        if (current_err.empty()) {
+            std::string fallback = "llama_model_load_from_file failed for " + path;
+            if (err != 0) fallback += " (errno=" + std::to_string(err) + ": " + std::strerror(err) + ")";
+            set_last_error(fallback);
+        }
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Failed to load GGUF model from %s (errno=%d)", path.c_str(), err);
         return JNI_FALSE;
     }
 
@@ -146,6 +201,14 @@ Java_com_example_core_LlamaCppRuntime_nativeLoadModel(
 
     g_ctx = llama_init_from_model(g_model, cparams);
     if (g_ctx == nullptr) {
+        std::string current_err;
+        {
+            std::lock_guard<std::mutex> log_lock(g_log_mutex);
+            current_err = g_last_error;
+        }
+        if (current_err.empty()) {
+            set_last_error("llama_init_from_model failed (n_ctx=" + std::to_string(g_n_ctx) + ")");
+        }
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Failed to create llama_context");
         unload_locked();
         return JNI_FALSE;
