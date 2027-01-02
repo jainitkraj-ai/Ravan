@@ -188,6 +188,12 @@ class RavanViewModel(
     private val _isChatThinking = MutableStateFlow(false)
     val isChatThinking: StateFlow<Boolean> = _isChatThinking.asStateFlow()
 
+    private val _streamingPromptText = MutableStateFlow("")
+    val streamingPromptText: StateFlow<String> = _streamingPromptText.asStateFlow()
+
+    private val _streamingReplyText = MutableStateFlow("")
+    val streamingReplyText: StateFlow<String> = _streamingReplyText.asStateFlow()
+
     private val _continuingMessageId = MutableStateFlow<Long?>(null)
     val continuingMessageId: StateFlow<Long?> = _continuingMessageId.asStateFlow()
 
@@ -972,11 +978,14 @@ class RavanViewModel(
     fun stopAll() {
         speechManager.stopListening()
         speechManager.stopSpeaking()
+        llamaRuntime.cancelGeneration()
         RavanBackgroundService.stop(app)
         silenceJob?.cancel()
         chatJob?.cancel()
         chatJob = null
         _isChatThinking.value = false
+        _streamingPromptText.value = ""
+        _streamingReplyText.value = ""
         _cameraCoach.value = _cameraCoach.value.copy(isCoachActive = false, isLoading = false)
         _liveScreen.value = _liveScreen.value.copy(isLoading = false)
         _liveVoice.value = _liveVoice.value.copy(
@@ -1158,6 +1167,8 @@ class RavanViewModel(
                     val currentMode = nextMode
 
                     _isChatThinking.value = true
+                    _streamingPromptText.value = trimmed.ifBlank { "Attached: $attachmentName" }
+                    _streamingReplyText.value = ""
                     _status.value = RavanStatus.THINKING
 
                     val isNewThread = _activeThreadId.value == null
@@ -1380,7 +1391,16 @@ class RavanViewModel(
                             } else {
                                 ragResult.contextPacket
                             }
-                            val genRes = llamaRuntime.generate(combinedPacket, trimmed, maxTokens = maxGenTokens)
+                            val liveBuf = StringBuilder()
+                            val genRes = llamaRuntime.generateStream(
+                                contextPacket = combinedPacket,
+                                userPrompt = trimmed,
+                                maxTokens = maxGenTokens,
+                                onToken = { chunk ->
+                                    liveBuf.append(chunk)
+                                    _streamingReplyText.value = liveBuf.toString()
+                                }
+                            )
                             llamaFailureReason = genRes.exceptionOrNull()?.localizedMessage
                             if (llamaFailureReason != null) {
                                 notify("Local model fallback: $llamaFailureReason")
@@ -1439,7 +1459,16 @@ class RavanViewModel(
                                     }
                                 }
                             }.trim()
-                            val genRes = llamaRuntime.generate(contextPacket, promptForEngine, maxTokens = maxGenTokens)
+                            val liveBuf = StringBuilder()
+                            val genRes = llamaRuntime.generateStream(
+                                contextPacket = contextPacket,
+                                userPrompt = promptForEngine,
+                                maxTokens = maxGenTokens,
+                                onToken = { chunk ->
+                                    liveBuf.append(chunk)
+                                    _streamingReplyText.value = liveBuf.toString()
+                                }
+                            )
                             llamaFailureReason = genRes.exceptionOrNull()?.localizedMessage
                             if (llamaFailureReason != null) {
                                 notify("Local model fallback: $llamaFailureReason")
@@ -1603,6 +1632,8 @@ class RavanViewModel(
                 }
             } finally {
                 _isChatThinking.value = false
+                _streamingPromptText.value = ""
+                _streamingReplyText.value = ""
                 _status.value = if (settings.value.wakeListeningEnabled) RavanStatus.WAITING_FOR_PHRASE else RavanStatus.OFF
                 chatJob = null
             }

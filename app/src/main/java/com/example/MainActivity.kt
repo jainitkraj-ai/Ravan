@@ -148,6 +148,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
     val activeThreadId by viewModel.activeThreadId.collectAsStateWithLifecycle()
     val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
     val isChatThinking by viewModel.isChatThinking.collectAsStateWithLifecycle()
+    val streamingPromptText by viewModel.streamingPromptText.collectAsStateWithLifecycle()
+    val streamingReplyText by viewModel.streamingReplyText.collectAsStateWithLifecycle()
     val queuedMessages by viewModel.queuedMessages.collectAsStateWithLifecycle()
     val chatMode by viewModel.chatMode.collectAsStateWithLifecycle()
     val memoryNotes by viewModel.memoryNotes.collectAsStateWithLifecycle()
@@ -362,6 +364,8 @@ private fun RavanAppRoot(viewModel: RavanViewModel) {
                     vaultNotes = memoryNotes,
                     repository = viewModel.repository,
                     isThinking = isChatThinking,
+                    streamingPromptText = streamingPromptText,
+                    streamingReplyText = streamingReplyText,
                     isSpeaking = isSpeaking,
                     isListening = isListening,
                     rmsLevel = rmsLevel,

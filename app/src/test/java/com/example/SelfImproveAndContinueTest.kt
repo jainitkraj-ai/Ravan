@@ -297,5 +297,66 @@ class SelfImproveAndContinueTest {
         assertTrue(labelsOnly.contains("Visual Objects / Scenes (ML Kit)"))
         assertEquals("Food, Table", com.example.screen.OfflineImageLabeler.formatShortTags(labels, 2))
     }
+
+    @Test
+    fun extractsCustomWakePhrasesAndDefaultAliasesWithCommands() {
+        val defaultMatch = com.example.core.CommandParser.extractWakeCommand(
+            "Hey dood, what is 2 plus 2",
+            "hey dude"
+        )
+        assertTrue(defaultMatch.matched)
+        assertEquals("what is 2 plus 2", defaultMatch.trailingCommand)
+
+        val customRavan = com.example.core.CommandParser.extractWakeCommand(
+            "Okay ravan open my notes",
+            "hey ravan"
+        )
+        assertTrue(customRavan.matched)
+        assertEquals("open my notes", customRavan.trailingCommand)
+
+        val customJarvisTypo = com.example.core.CommandParser.extractWakeCommand(
+            "Hello jarvs explain gravity",
+            "hello jarvis"
+        )
+        assertTrue(customJarvisTypo.matched)
+        assertEquals("explain gravity", customJarvisTypo.trailingCommand)
+
+        val customHindi = com.example.core.CommandParser.extractWakeCommand(
+            "Suno bro kal ka plan batao",
+            "suno bro"
+        )
+        assertTrue(customHindi.matched)
+        assertEquals("kal ka plan batao", customHindi.trailingCommand)
+
+        val noMatch = com.example.core.CommandParser.extractWakeCommand(
+            "what is the weather today",
+            "suno bro"
+        )
+        assertFalse(noMatch.matched)
+    }
+
+    @Test
+    fun thinkTagStreamFilterHidesReasoningAndStreamsVisibleTokensFcfs() {
+        val visible = StringBuilder()
+        val thinkingTransitions = mutableListOf<Boolean>()
+        val filter = com.example.core.ThinkTagStreamFilter(
+            onVisible = { visible.append(it) },
+            onThinkingChanged = { thinkingTransitions.add(it) }
+        )
+
+        filter.push("<thi")
+        filter.push("nk>internal reasoning step ")
+        filter.push("that should stay hidden</th")
+        filter.push("ink>Hello ")
+        filter.push("world!")
+        filter.flush()
+
+        assertEquals("Hello world!", visible.toString())
+        assertEquals(listOf(true, false), thinkingTransitions)
+        assertEquals(
+            "Final answer.",
+            com.example.core.LlamaCppRuntime.stripThinkBlocks("<think>secret thought</think>\nFinal answer.")
+        )
+    }
 }
 

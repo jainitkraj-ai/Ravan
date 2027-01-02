@@ -120,6 +120,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -205,6 +206,8 @@ fun ChatsScreen(
     vaultNotes: List<MemoryNoteEntity> = emptyList(),
     repository: RavanRepository? = null,
     isThinking: Boolean,
+    streamingPromptText: String = "",
+    streamingReplyText: String = "",
     isSpeaking: Boolean,
     isListening: Boolean,
     rmsLevel: Float = 0f,
@@ -552,11 +555,15 @@ fun ChatsScreen(
             derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
         }
 
-        // Auto-scroll to latest message when new messages arrive
-        LaunchedEffect(messages.size, isThinking) {
-            val total = messages.size + if (isThinking) 1 else 0
+        // Auto-scroll smoothly as new messages arrive or live tokens stream in (FCFS)
+        LaunchedEffect(messages.size, isThinking, streamingReplyText.length) {
+            val total = messages.size + if (isThinking || streamingReplyText.isNotEmpty()) 1 else 0
             if (total > 0) {
-                listState.animateScrollToItem(total - 1)
+                if (streamingReplyText.isNotEmpty()) {
+                    listState.scrollToItem(total - 1)
+                } else {
+                    listState.animateScrollToItem(total - 1)
+                }
             }
         }
 
@@ -676,23 +683,102 @@ fun ChatsScreen(
                     )
                 }
 
-                if (isThinking) {
-                    item {
-                        Row(
-                            modifier = Modifier.padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = RavanCyan,
-                                strokeWidth = 2.dp
-                            )
-                            Text(
-                                "Thinking…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = RavanCyan
-                            )
+                if (isThinking || streamingReplyText.isNotEmpty()) {
+                    item(key = "streaming_turn") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (streamingPromptText.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Surface(
+                                        color = RavanSurfaceHigh,
+                                        shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
+                                        border = BorderStroke(1.dp, RavanBorderSubtle),
+                                        modifier = Modifier.fillMaxWidth(0.86f)
+                                    ) {
+                                        Text(
+                                            text = streamingPromptText,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = RavanTextPrimary,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (streamingReplyText.isNotEmpty()) {
+                                Surface(
+                                    color = RavanSurface,
+                                    shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
+                                    border = BorderStroke(1.dp, RavanCyan.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.95f)
+                                        .testTag("streaming_reply_card")
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "RAVAN",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = RavanCyan
+                                                )
+                                                Text(
+                                                    text = "LIVE",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = RavanBlueSoft
+                                                )
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(11.dp),
+                                                    color = RavanCyan,
+                                                    strokeWidth = 1.5.dp
+                                                )
+                                            }
+                                            Text(
+                                                text = "Stop",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = RavanAmber,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clickable { onStopAll() }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    .testTag("streaming_stop_button")
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = "$streamingReplyText ●",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = RavanTextPrimary
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        color = RavanCyan,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        "Thinking…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RavanCyan
+                                    )
+                                }
+                            }
                         }
                     }
                 }

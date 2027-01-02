@@ -16,6 +16,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -45,6 +47,7 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.RavanApplication
+import com.example.core.CommandParser
 import com.example.screen.ScreenShareStateHolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +126,8 @@ class RavanOverlayService : Service() {
     private var consecutiveFailures = 0
     private var manualStop = false
     private var wakeTriggered = false
+    private var wakeChimePlayed = false
+    private var commandRetries = 0
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -141,6 +146,7 @@ class RavanOverlayService : Service() {
 
     private val autoCommandListenRunnable = Runnable {
         if (isExpanded && !manualStop) {
+            commandRetries = 0
             startSingleCommandListen()
         }
     }
@@ -1030,12 +1036,21 @@ class RavanOverlayService : Service() {
         }
     }
 
-    // ---- On-device wake-phrase loop ("hey dude") ----
+    private fun playWakeChime() {
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+            mainHandler.postDelayed({ runCatching { tone.release() } }, 180L)
+        }
+    }
+
+    // ---- On-device Siri-style wake-phrase loop (works for ANY custom saved wake phrase) ----
     private fun beginWakeLoop() {
         mainHandler.post {
             if (wakeLoopActive || isExpanded || manualStop || isStopping) return@post
             wakeLoopActive = true
             wakeTriggered = false
+            wakeChimePlayed = false
             consecutiveFailures = 0
             startSingleWakeListen()
         }
@@ -1044,6 +1059,7 @@ class RavanOverlayService : Service() {
     private fun stopWakeLoop() {
         wakeLoopActive = false
         restartScheduled = false
+        wakeChimePlayed = false
         mainHandler.removeCallbacks(restartWakeRunnable)
         destroyRecognizer()
     }
@@ -1052,6 +1068,16 @@ class RavanOverlayService : Service() {
         if (!wakeLoopActive || isExpanded || manualStop || restartScheduled) return
         restartScheduled = true
         mainHandler.postDelayed(restartWakeRunnable, delayMs)
+    }
+
+    private fun isStopPhrase(rawLower: String, wakeMatchTrailing: String): Boolean {
+        val trailing = wakeMatchTrailing.lowercase().trim()
+        return rawLower == "stop" ||
+            rawLower == "ruk jao" ||
+            rawLower == "ruko" ||
+            trailing == "stop" ||
+            trailing == "ruk jao" ||
+            trailing == "ruko"
     }
 
     private fun startSingleWakeListen() {
@@ -1064,6 +1090,7 @@ class RavanOverlayService : Service() {
             return
         }
         wakeTriggered = false
+        wakeChimePlayed = false
         destroyRecognizer()
         try {
             val recognizer = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1083,45 +1110,54 @@ class RavanOverlayService : Service() {
                     if (wakeTriggered || manualStop) return
                     val raw = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty()
-                    val lower = raw.lowercase()
-                    if (lower.contains("$wakePhrase stop") || lower == "ruk jao" || lower == "ruko") {
+                    val lower = raw.lowercase().trim()
+                    val wakeMatch = CommandParser.extractWakeCommand(raw, wakePhrase)
+                    if (isStopPhrase(lower, if (wakeMatch.matched) wakeMatch.trailingCommand else "")) {
                         wakeTriggered = true
                         manualStop = true
                         stopWakeLoop()
                         updateStatusLabel("Stopped")
-                    } else if (lower.contains(wakePhrase)) {
-                        val trailing = raw.replace(Regex("(?i).*?${Regex.escape(wakePhrase)}[, :\\-]*"), "").trim()
-                        // Wait for onResults if user already started speaking a trailing query.
-                        if (trailing.isEmpty()) {
-                            wakeTriggered = true
-                            expandPanel("Heard \"$wakePhrase\" — listening…", autoListen = true)
+                    } else if (wakeMatch.matched) {
+                        // Do NOT kill the recognizer mid-sentence! Play a soft chime once and
+                        // let onResults deliver the complete "<wake> <command>" utterance.
+                        if (!wakeChimePlayed) {
+                            wakeChimePlayed = true
+                            playWakeChime()
                         }
+                        val preview = wakeMatch.trailingCommand
+                        updateStatusLabel(
+                            if (preview.isNotBlank()) "Heard: $preview"
+                            else "Heard \"$wakePhrase\" — listening…"
+                        )
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
                     if (wakeTriggered || manualStop) return
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull().orEmpty()
+                        ?.firstOrNull().orEmpty().trim()
                     val lower = text.lowercase()
                     consecutiveFailures = 0
-                    if (lower == "stop" || lower == "ruk jao" || lower == "ruko" || lower.contains("$wakePhrase stop")) {
+                    val wakeMatch = CommandParser.extractWakeCommand(text, wakePhrase)
+                    if (isStopPhrase(lower, if (wakeMatch.matched) wakeMatch.trailingCommand else "")) {
                         manualStop = true
                         stopWakeLoop()
                         updateStatusLabel("Stopped")
-                    } else if (lower.contains(wakePhrase)) {
+                    } else if (wakeMatch.matched) {
                         wakeTriggered = true
-                        val trailing = text.replace(Regex("(?i).*?${Regex.escape(wakePhrase)}[, :\\-]*"), "").trim()
+                        val trailing = wakeMatch.trailingCommand
                         if (trailing.isNotBlank()) {
                             stopWakeLoop()
+                            if (!wakeChimePlayed) playWakeChime()
                             expandPanel("Sending \"$trailing\"…", autoListen = false)
                             inputEditText?.setText(trailing)
                             mainHandler.postDelayed({ sendQueryFromOverlay() }, 120L)
                         } else {
+                            if (!wakeChimePlayed) playWakeChime()
                             expandPanel("Heard \"$wakePhrase\" — listening…", autoListen = true)
                         }
                     } else {
-                        scheduleWakeRestart(350L)
+                        scheduleWakeRestart(300L)
                     }
                 }
 
@@ -1136,7 +1172,7 @@ class RavanOverlayService : Service() {
                         return
                     }
                     consecutiveFailures++
-                    val backoff = if (consecutiveFailures >= 5) 2500L else 600L
+                    val backoff = if (consecutiveFailures >= 5) 2200L else 450L
                     scheduleWakeRestart(backoff)
                 }
             })
@@ -1145,6 +1181,8 @@ class RavanOverlayService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
             }
             speechRecognizer = recognizer
             recognizer.startListening(intent)
@@ -1185,12 +1223,15 @@ class RavanOverlayService : Service() {
                     if (best.isNotBlank()) inputEditText?.setText(best)
                 }
                 override fun onResults(results: Bundle?) {
-                    val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val raw = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty().trim()
-                    val lower = best.lowercase()
+                    val wakeMatch = CommandParser.extractWakeCommand(raw, wakePhrase)
+                    val best = if (wakeMatch.matched) wakeMatch.trailingCommand else raw
+                    val lower = best.lowercase().trim()
                     destroyRecognizer()
+                    commandRetries = 0
                     when {
-                        lower == "stop" || lower == "ruk jao" || lower == "ruko" -> {
+                        isStopPhrase(raw.lowercase().trim(), if (wakeMatch.matched) wakeMatch.trailingCommand else "") -> {
                             manualStop = true
                             updateStatusLabel("Stopped — tap Mic to resume")
                         }
@@ -1208,13 +1249,24 @@ class RavanOverlayService : Service() {
                     }
                 }
                 override fun onError(error: Int) {
+                    destroyRecognizer()
+                    if ((error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) &&
+                        commandRetries < 1 && isExpanded && !manualStop
+                    ) {
+                        commandRetries++
+                        updateStatusLabel("Listening again… speak now")
+                        mainHandler.postDelayed({
+                            if (isExpanded && !manualStop) startSingleCommandListen()
+                        }, 250L)
+                        return
+                    }
+                    commandRetries = 0
                     val msg = if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
                         "Install offline speech pack in Settings"
                     } else {
                         "Tap Mic again or type"
                     }
                     updateStatusLabel(msg)
-                    destroyRecognizer()
                 }
             })
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -1222,6 +1274,8 @@ class RavanOverlayService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             }
             speechRecognizer = recognizer
             recognizer.startListening(intent)
