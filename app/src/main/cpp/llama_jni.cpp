@@ -175,11 +175,11 @@ bool contains_stop_marker(const std::string& text, size_t& marker_pos) {
     return false;
 }
 
-llama_sampler* create_tuned_sampler() {
+llama_sampler* create_tuned_sampler(int32_t n_vocab) {
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler* sampler = llama_sampler_chain_init(sparams);
     // Repeat penalty keeps small 360M-1B models from looping or rambling.
-    llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.12f, 0.0f, 0.0f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_penalties(n_vocab, 64, 1.12f, 0.0f, 0.0f));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.90f, 1));
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.45f));
@@ -360,7 +360,7 @@ Java_com_example_core_LlamaCppRuntime_nativeGenerate(
         }
     }
 
-    auto* sampler = create_tuned_sampler();
+    auto* sampler = create_tuned_sampler(llama_vocab_n_tokens(vocab));
     const int32_t budget = std::clamp<int32_t>(max_tokens, 32, std::max(32, g_n_ctx - n_prompt - 4));
     std::string output;
     output.reserve(static_cast<size_t>(budget) * 4);
@@ -483,7 +483,7 @@ Java_com_example_core_LlamaCppRuntime_nativeGenerateStream(
         }
     }
 
-    auto* sampler = create_tuned_sampler();
+    auto* sampler = create_tuned_sampler(llama_vocab_n_tokens(vocab));
     const int32_t budget = std::clamp<int32_t>(max_tokens, 32, std::max(32, g_n_ctx - n_prompt - 4));
     constexpr size_t kHoldbackChars = 16;
 
